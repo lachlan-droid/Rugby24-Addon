@@ -474,5 +474,15 @@
     "poster": "https://r2.thesportsdb.com/images/media/event/thumb/vpl8211795432554.jpg",
     "checkedAt": "2026-11-28T20:10:53.870Z",
     "lookupVersion": "9"
+  },
+  "sports-replay:fa24723535179c8c4ee5bb5f": {
+    "poster": "https://r2.thesportsdb.com/images/media/event/thumb/3qiyu31795602521.jpg",
+    "checkedAt": "2026-11-29T20:37:14.611Z",
+    "lookupVersion": "9"
+  },
+  "sports-replay:dcadf6348fe2616b83b42262": {
+    "poster": "https://r2.thesportsdb.com/images/media/event/thumb/izhm3w1795432833.jpg",
+    "checkedAt": "2026-11-29T20:37:15.489Z",
+    "lookupVersion": "9"
   }
 }
