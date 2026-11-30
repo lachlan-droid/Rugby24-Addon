@@ -17,12 +17,12 @@
   },
   "sports-replay:6b641aa3e04f9630f4ed3064": {
     "poster": "",
-    "checkedAt": "2026-11-23T07:46:07.421Z",
+    "checkedAt": "2026-11-30T08:32:13.237Z",
     "lookupVersion": "9"
   },
   "sports-replay:b808537f42dffa227c6d64e3": {
     "poster": "",
-    "checkedAt": "2026-11-23T07:46:33.436Z",
+    "checkedAt": "2026-11-30T08:32:39.231Z",
     "lookupVersion": "9"
   },
   "sports-replay:a2f6774ba89c52a5f3ecd044": {
@@ -42,12 +42,12 @@
   },
   "sports-replay:f7da22b93ef3516afb93b802": {
     "poster": "",
-    "checkedAt": "2026-11-23T07:46:46.433Z",
+    "checkedAt": "2026-11-30T08:32:52.246Z",
     "lookupVersion": "9"
   },
   "sports-replay:be258d6b58784b4ea0ff2960": {
     "poster": "",
-    "checkedAt": "2026-11-23T07:46:59.443Z",
+    "checkedAt": "2026-11-30T08:33:05.250Z",
     "lookupVersion": "9"
   },
   "sports-replay:262a79e8dcb5781b8b148d7e": {
@@ -82,7 +82,7 @@
   },
   "sports-replay:0eb1eba6d72360b64091f052": {
     "poster": "",
-    "checkedAt": "2026-11-23T07:47:25.435Z",
+    "checkedAt": "2026-11-30T08:33:31.246Z",
     "lookupVersion": "9"
   },
   "sports-replay:8875ad898485cceaf13701e7": {
@@ -92,7 +92,7 @@
   },
   "sports-replay:28be2d4cd1a8bbed00e2df9d": {
     "poster": "",
-    "checkedAt": "2026-11-23T07:47:38.448Z",
+    "checkedAt": "2026-11-30T08:33:44.255Z",
     "lookupVersion": "9"
   },
   "sports-replay:ab760f4420695ed9a216e897": {
@@ -412,12 +412,12 @@
   },
   "sports-replay:97b30609c01a773800dd6db3": {
     "poster": "",
-    "checkedAt": "2026-11-23T07:45:41.403Z",
+    "checkedAt": "2026-11-30T08:31:47.202Z",
     "lookupVersion": "9"
   },
   "sports-replay:19bc9c107a48aaf479ece18a": {
     "poster": "",
-    "checkedAt": "2026-11-23T07:45:54.421Z",
+    "checkedAt": "2026-11-30T08:32:00.256Z",
     "lookupVersion": "9"
   },
   "sports-replay:16c669b6bded1f03966434c1": {
@@ -483,6 +483,11 @@
   "sports-replay:dcadf6348fe2616b83b42262": {
     "poster": "https://r2.thesportsdb.com/images/media/event/thumb/izhm3w1795432833.jpg",
     "checkedAt": "2026-11-29T20:37:15.489Z",
+    "lookupVersion": "9"
+  },
+  "sports-replay:72f66809c1ee045676b9263f": {
+    "poster": "https://r2.thesportsdb.com/images/media/event/thumb/z2qfuh1662124877.jpg",
+    "checkedAt": "2026-11-30T08:31:44.970Z",
     "lookupVersion": "9"
   }
 }
