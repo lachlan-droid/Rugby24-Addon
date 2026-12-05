@@ -489,5 +489,10 @@
     "poster": "https://r2.thesportsdb.com/images/media/event/thumb/z2qfuh1662124877.jpg",
     "checkedAt": "2026-11-30T08:31:44.970Z",
     "lookupVersion": "9"
+  },
+  "sports-replay:bb9cfeaa1b538257b4c9791d": {
+    "poster": "https://r2.thesportsdb.com/images/media/event/thumb/38mong1758787452.jpg",
+    "checkedAt": "2026-12-05T07:54:52.055Z",
+    "lookupVersion": "9"
   }
 }
