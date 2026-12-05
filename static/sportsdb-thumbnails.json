@@ -422,7 +422,7 @@
   },
   "sports-replay:16c669b6bded1f03966434c1": {
     "poster": "",
-    "checkedAt": "2026-11-28T07:55:57.537Z",
+    "checkedAt": "2026-12-05T20:35:11.260Z",
     "lookupVersion": "9"
   },
   "sports-replay:a7d833eb22ef122864830fe2": {
@@ -493,6 +493,21 @@
   "sports-replay:bb9cfeaa1b538257b4c9791d": {
     "poster": "https://r2.thesportsdb.com/images/media/event/thumb/38mong1758787452.jpg",
     "checkedAt": "2026-12-05T07:54:52.055Z",
+    "lookupVersion": "9"
+  },
+  "sports-replay:0b1d1fc136f47b3187784312": {
+    "poster": "https://r2.thesportsdb.com/images/media/event/thumb/24hkam1758787540.jpg",
+    "checkedAt": "2026-12-05T20:35:03.049Z",
+    "lookupVersion": "9"
+  },
+  "sports-replay:26ede2c5e3057a5c72ddc109": {
+    "poster": "https://r2.thesportsdb.com/images/media/event/thumb/prfpzl1785316242.jpg",
+    "checkedAt": "2026-12-05T20:35:04.065Z",
+    "lookupVersion": "9"
+  },
+  "sports-replay:472f70b3a95d50aa216b7569": {
+    "poster": "https://r2.thesportsdb.com/images/media/event/thumb/w7gyl81663332322.jpg",
+    "checkedAt": "2026-12-05T20:35:07.078Z",
     "lookupVersion": "9"
   }
 }
