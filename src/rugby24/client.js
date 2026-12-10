@@ -24,6 +24,7 @@ const COMPETITIONS = [
   { re: /\bnrl\b/, name: "NRL", league: "NRL", archiveKey: "rugby-league" },
   { re: /\bsuper league\b/, name: "Super League", league: "Super League", archiveKey: "rugby-league" },
   { re: /\brugby league (?:world cup|international|test|ashes)\b|\bpacific championships?\b/, name: "Internationals", league: "Internationals", archiveKey: "rugby-league" },
+  { re: /\bprime ministers? xiii\b|\bpm'?s? xiii\b/, name: "Internationals", league: "Internationals", archiveKey: "rugby-league" },
   { re: /\brugby league challenge cup\b/, name: "Challenge Cup", league: "Challenge Cup", archiveKey: "rugby-league" },
   { re: /\brugby league\b/, name: "Rugby League", league: "NRL", archiveKey: "rugby-league" },
   { re: /\bwomens?\b|\bw6n\b|\bwxv\b|\baupiki\b/, name: "Women's Rugby", league: "Women's Rugby", archiveKey: "rugby-union" },
@@ -163,7 +164,12 @@ export function extractSlugDate(text = "") {
  */
 export function parseRugby24Url(url = "", { lastmod = "" } = {}) {
   const slug = slugFromUrl(url);
-  const words = slug.toLowerCase().replace(/[-_.+]+/g, " ").replace(/\s+/g, " ").trim();
+  const words = slug
+    .toLowerCase()
+    .replace(/[-_.+]+/g, " ")
+    .replace(/\s+/g, " ")
+    .replace(/\bhong kong china\b/g, "hong kong")
+    .trim();
 
   const competition = COMPETITIONS.find((c) => c.re.test(words)) || null;
   let archiveKey = competition?.archiveKey || "rugby-union";

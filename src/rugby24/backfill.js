@@ -14,6 +14,53 @@ import {
 export const RUGBY24_ARCHIVE_KEYS = ["rugby-union", "rugby-league"];
 
 const isStubId = (id) => /^(?:r24|nzb)-/.test(String(id || ""));
+const RUGBY24_TITLE_BASE = "https://rugby24.net/";
+const slugifyTitle = (title = "") => String(title).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+const isUsenetOnly = (rec) => !(rec?.streams || []).some((s) => s?.kind === "okru");
+
+function shiftDate(date, days) {
+  const t = Date.parse(`${String(date || "").slice(0, 10)}T00:00:00Z`);
+  return Number.isFinite(t) ? new Date(t + days * 86400000).toISOString().slice(0, 10) : date;
+}
+
+function gapDays(a, b) {
+  const ta = Date.parse(`${String(a || "").slice(0, 10)}T00:00:00Z`);
+  const tb = Date.parse(`${String(b || "").slice(0, 10)}T00:00:00Z`);
+  if (!Number.isFinite(ta) || !Number.isFinite(tb)) return Infinity;
+  return Math.abs(ta - tb) / 86400000;
+}
+
+/**
+ * Usenet-only stand-ins are dated by upload day, often 1-4 days after the game. When the same
+ * fixture already exists (real TheSportsDB event preferred), fold the Usenet streams into it.
+ */
+export async function mergeUsenetDuplicates(store, nowIso = new Date().toISOString(), log = () => {}) {
+  let merged = 0;
+  for (const key of RUGBY24_ARCHIVE_KEYS) {
+    const bundle = await store.getArchiveBundle(key);
+    for (const [id, rec] of Object.entries(bundle)) {
+      if (!isStubId(id) || !rec?.event || !isUsenetOnly(rec) || !bundle[id]) continue;
+      const ev = rec.event;
+      const probe = { sportKey: "rugby", homeTeam: ev.strHomeTeam, awayTeam: ev.strAwayTeam, cleanTitle: ev.strEvent, league: ev.strLeague || "" };
+      let best = null;
+      for (const [otherId, other] of Object.entries(bundle)) {
+        if (otherId === id || !other?.event) continue;
+        const gap = gapDays(other.event.dateEvent, ev.dateEvent);
+        if (gap > 4 || !teamsAgree(probe, other.event)) continue;
+        const weight = (isStubId(otherId) ? 0 : 10) + (isUsenetOnly(other) ? 0 : 5) - gap;
+        if (!best || weight > best.weight) best = { otherId, other, weight };
+      }
+      if (!best) continue;
+      const streams = [...(best.other.streams || []), ...(rec.streams || [])].slice(0, 10);
+      await store.setArchiveEvent(key, "rugby", best.other.event, nowIso, streams);
+      delete bundle[id];
+      store.recordDelete(archiveBundleKey(key), id);
+      merged += 1;
+      log(`Merged duplicate: ${ev.strEvent} (${ev.dateEvent}, Usenet) into ${best.other.event.strEvent} (${best.other.event.dateEvent})`);
+    }
+  }
+  return merged;
+}
 
 // Long-form documentary / kids-TV junk that has leaked into archive bundles from loose Usenet matches.
 const JUNK_EVENT_RE = /\b(?:all heart|golden cobra|fimbles|documentary|dvd)\b/i;
@@ -174,19 +221,26 @@ export async function buildSportsDbPool(sportsDbClient, dates = [], { maxDays = 
 }
 
 /** Re-parses each `r24-*` entry's Rugby24 page and moves it to the correct archive row / league. */
-export async function refileRugby24Stubs(store, nowIso = new Date().toISOString()) {
+export async function refileRugby24Stubs(store, nowIso = new Date().toISOString(), counts = {}) {
   let moved = 0;
+  counts.junk = 0;
   for (const fromKey of RUGBY24_ARCHIVE_KEYS) {
     const bundle = await store.getArchiveBundle(fromKey);
     for (const [id, rec] of Object.entries(bundle)) {
-      if (!id.startsWith("r24-") || !rec?.event) continue;
+      if (!isStubId(id) || !rec?.event) continue;
       const pageUrl = (rec.streams || []).find((s) => s?.kind === "okru" && s.pageUrl)?.pageUrl;
-      if (!pageUrl) continue;
-      const parsed = parseRugby24Url(pageUrl);
+      // Usenet stand-ins have no Rugby24 page: read their own title the same way instead
+      const fromTitle = !pageUrl;
+      if (fromTitle && !rec.event.strEvent) continue;
+      const parsed = pageUrl
+        ? parseRugby24Url(pageUrl)
+        : parseRugby24Url(`${RUGBY24_TITLE_BASE}${slugifyTitle(rec.event.strEvent)}`);
+      // Without a page, only trust the archive row when the title names a competition
+      if (fromTitle && parsed.league === "Rugby Union") parsed.archiveKey = fromKey;
       if (parsed.isJunk) {
         delete bundle[id];
         store.recordDelete(archiveBundleKey(fromKey), id);
-        moved += 1;
+        counts.junk += 1;
         continue;
       }
       const leagueChanged = parsed.league !== "Rugby Union" && parsed.league !== rec.event.strLeague;
@@ -425,7 +479,7 @@ export async function refreshRecentArtwork({
     }
     log(`${label} -> searching TheSportsDB...`);
     result.lookups += 1;
-    const looked = await sportsDbClient.lookupMatchEvent({
+    let looked = await sportsDbClient.lookupMatchEvent({
       sportKey: "rugby",
       cleanTitle: rec.event.strEvent,
       homeTeam: rec.event.strHomeTeam,
@@ -435,6 +489,20 @@ export async function refreshRecentArtwork({
       isRugbyLeague: archiveKey === "rugby-league",
       date: rec.event.dateEvent,
     });
+    // Usenet stand-ins carry the upload date: also try a few days earlier
+    if ((!looked?.idEvent || isStubId(looked.idEvent)) && isUsenetOnly(rec) && canLookup()) {
+      result.lookups += 1;
+      looked = await sportsDbClient.lookupMatchEvent({
+        sportKey: "rugby",
+        cleanTitle: rec.event.strEvent,
+        homeTeam: rec.event.strHomeTeam,
+        awayTeam: rec.event.strAwayTeam,
+        league: rec.event.strLeague || "",
+        isMmaEvent: false,
+        isRugbyLeague: archiveKey === "rugby-league",
+        date: shiftDate(rec.event.dateEvent, -2),
+      });
+    }
     if (!looked?.idEvent || isStubId(looked.idEvent)) {
       log(`${label} -> not found on TheSportsDB`);
       continue;
@@ -582,7 +650,10 @@ export async function backfillFromRugby24({
   const repair = await repairMismatchedLinks(store, nowIso, log);
   stats.unlinked = repair.unlinked;
   stats.junkRemoved += repair.junkRemoved;
-  stats.refiled = await refileRugby24Stubs(store, nowIso);
+  const refileCounts = {};
+  stats.refiled = await refileRugby24Stubs(store, nowIso, refileCounts);
+  stats.junkRemoved += refileCounts.junk;
+  stats.mergedDuplicates = await mergeUsenetDuplicates(store, nowIso, log);
 
   // Give recent games real TheSportsDB artwork (relink stand-ins, fill in late thumbnails).
   const artwork = await refreshRecentArtwork({

@@ -163,7 +163,7 @@ const LEAGUE_LEAGUE_RULES = [
 const NATIONAL_TEAMS = new Set([
   "england", "france", "ireland", "scotland", "wales", "italy", "south africa", "new zealand", "australia",
   "argentina", "japan", "fiji", "samoa", "tonga", "georgia", "usa", "united states", "spain", "portugal",
-  "uruguay", "chile", "canada", "romania", "namibia", "hong kong", "netherlands", "belgium", "germany",
+  "uruguay", "chile", "canada", "romania", "namibia", "hong kong", "hong kong china", "netherlands", "belgium", "germany",
   "british and irish lions", "british irish lions", "barbarians", "papua new guinea", "png", "kangaroos",
   "kiwis", "cook islands", "all blacks", "wallabies", "springboks",
 ]);

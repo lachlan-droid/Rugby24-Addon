@@ -506,3 +506,43 @@ test("repairMismatchedLinks moves wrongly linked OK.ru streams back to stand-ins
   assert.ok(union["r24-australia-women-fiji-women-2026-11-08"]);
   assert.ok(!union["r24-sydney-swans-brisbane-lions-2026-09-05"]); // AFL removed
 });
+
+test("Usenet stand-ins: renamed from their own title, and folded into the real game when dated a few days late", async () => {
+  const { refileRugby24Stubs, mergeUsenetDuplicates } = await import("../src/rugby24/backfill.js");
+  const rec = (event, streams) => ({ status: "matched", schemaVersion: 1, event, streams });
+  const kv = createMockKv({
+    "archive:rugby-league": {
+      "2600100": rec(
+        { idEvent: "2600100", strEvent: "Canterbury Bulldogs vs Brisbane Broncos", strHomeTeam: "Canterbury Bulldogs", strAwayTeam: "Brisbane Broncos", dateEvent: "2026-09-03", strThumb: "t.jpg" },
+        [{ kind: "okru", videoId: "555555", pageUrl: "https://rugby24.net/canterbury-bulldogs-v-brisbane-broncos-full-match-replay-nrl-3-september-2026" }],
+      ),
+      "nzb-rugby-league-canterbury-bulldogs-brisbane-broncos-2026-09-06": rec(
+        { idEvent: "nzb-rugby-league-canterbury-bulldogs-brisbane-broncos-2026-09-06", strEvent: "Canterbury Bulldogs vs Brisbane Broncos", strHomeTeam: "Canterbury Bulldogs", strAwayTeam: "Brisbane Broncos", dateEvent: "2026-09-06" },
+        [{ kind: "usenet", title: "NRL.2026.Bulldogs.v.Broncos.1080p" }],
+      ),
+    },
+    "archive:rugby-union": {
+      "nzb-rugby-union-national-championship-southland-bay-of-plenty-2026-11-06": rec(
+        { idEvent: "nzb-rugby-union-national-championship-southland-bay-of-plenty-2026-11-06", strEvent: "National Championship Southland vs Bay Of Plenty", strHomeTeam: "National Championship Southland", strAwayTeam: "Bay Of Plenty", dateEvent: "2026-11-06", strLeague: "Rugby Union" },
+        [{ kind: "usenet", title: "NPC.Southland.v.Bay.of.Plenty" }],
+      ),
+    },
+  });
+  const store = new KvBundleStore(kv);
+  await refileRugby24Stubs(store, "2026-12-10T00:00:00Z");
+  assert.equal(await mergeUsenetDuplicates(store, "2026-12-10T00:00:00Z"), 1);
+  await store.flush();
+  const league = kv.dump()["archive:rugby-league"];
+  assert.deepEqual(Object.keys(league), ["2600100"]);
+  assert.deepEqual(league["2600100"].streams.map((s) => s.kind), ["okru", "usenet"]);
+  const npc = kv.dump()["archive:rugby-union"]["r24-southland-bay-of-plenty-2026-11-06"];
+  assert.equal(npc.event.strHomeTeam, "Southland");
+  assert.equal(npc.event.strLeague, "NPC");
+});
+
+test("Hong Kong China and PM's XIII parse cleanly", () => {
+  const hk = parseRugby24Url("https://rugby24.net/hong-kong-china-v-tonga-full-match-replay-21-november-2026");
+  assert.equal(hk.homeTeam, "Hong Kong");
+  const pm = parseRugby24Url("https://rugby24.net/papua-new-guinea-v-australia-prime-ministers-xiii-full-match-replay-3-october-2026");
+  assert.equal(pm.archiveKey, "rugby-league");
+});
