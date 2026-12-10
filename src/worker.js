@@ -1,6 +1,6 @@
 import { SPORTS_CONFIG, displayCompetitionName } from "./sportsdb/aliases.js";
 import { SportsDbClient } from "./sportsdb/client.js";
-import { ARCHIVE_KEYS, ARCHIVE_SPORTS } from "./sportsdb/leagues.js";
+import { ARCHIVE_KEYS, ARCHIVE_SPORTS, CATALOG_ARCHIVE_KEYS, displayLeagueName } from "./sportsdb/leagues.js";
 import { findArchiveEventById, syncArchiveCatalogs } from "./sportsdb/archive.js";
 import { parseMatchItem, parseTeamSeriesItem } from "./sportsdb/parser.js";
 import { KvBundleStore, shouldLookupEventRecord } from "./cache/store.js";
@@ -24,6 +24,7 @@ import {
   scoreReleaseMatch,
 } from "./torbox/matcher.js";
 import {
+  ADDON_VERSION,
   buildArchiveMatchMeta,
   buildManifest,
   buildMatchMeta,
@@ -35,6 +36,7 @@ import {
   resolveCatalogRoute,
   sportKeyFromTeamSeriesId,
 } from "./stremio/mapper.js";
+import { OKRU_USER_AGENT, pickOkRuVideo, resolveOkRuStreams } from "./rugby24/client.js";
 import {
   findTeamInBundle,
   runScheduledSync,
@@ -43,7 +45,7 @@ import {
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type",
+  "Access-Control-Allow-Headers": "Content-Type, Range",
 };
 
 function jsonResponse(body, { status = 200, cacheControl = "no-store" } = {}) {
@@ -142,7 +144,7 @@ function matchDownloadToEvent(downloadName, allArchiveEvents) {
   return best;
 }
 
-async function handleCatalogRequest({ type, catalogId, extras, env, origin, basePath, deps }) {
+async function handleCatalogRequest({ type, catalogId, extras, env, origin, basePath, deps, guest = false }) {
   const route = resolveCatalogRoute(type, catalogId);
   if (!route) return jsonResponse({ metas: [] }, { status: 404 });
 
@@ -155,7 +157,10 @@ async function handleCatalogRequest({ type, catalogId, extras, env, origin, base
   // 1. 12-Month Archive Catalogs (`archive-rugby-union`, `archive-rugby-league`, `archive-ufc`, `archive-nba`, `archive-nfl`, `archive-cricket`)
   if (route.kind === "archive") {
     const bundle = await store.getArchiveBundle(route.archiveKey);
-    const records = Object.values(bundle || {}).filter((rec) => rec?.event);
+    const records = Object.values(bundle || {})
+      .filter((rec) => rec?.event)
+      // Guests only see games they can play instantly
+      .filter((rec) => !guest || (rec.streams || []).some((s) => s?.kind === "okru"));
     const hasAnyPlayable = records.some((rec) => Array.isArray(rec.streams) && rec.streams.length > 0);
     // When playable Usenet matches are indexed for this sport, prioritize them and omit unplayable stubs
     const visible = hasAnyPlayable
@@ -168,74 +173,15 @@ async function handleCatalogRequest({ type, catalogId, extras, env, origin, base
         ...buildArchiveMatchMeta(rec.event, route.archiveKey, { origin, basePath }),
       }))
       .sort((a, b) => {
+        // Strict newest-first by resolved match date; playable entries win ties only
+        const byDate = String(b.meta.releaseInfo || "").localeCompare(String(a.meta.releaseInfo || ""));
+        if (byDate !== 0) return byDate;
         if (a.hasStreams !== b.hasStreams) return a.hasStreams ? -1 : 1;
-        return String(b.meta.releaseInfo || "").localeCompare(String(a.meta.releaseInfo || ""));
+        return 0;
       });
 
     const metas = filterAndPaginateMetas(entries, extras);
     return jsonResponse({ metas }, { cacheControl: `public, max-age=${catalogTtl}` });
-  }
-
-  // 2. Condensed & Highlights Catalog (My TorBox condensed files + pre-indexed condensed Usenet replays + YouTube highlights)
-  if (route.kind === "condensed") {
-    const [allArchive, myDownloads] = await Promise.all([
-      loadAllArchiveEvents(store),
-      torboxClient.isConfigured ? torboxClient.listMyDownloads({ limit: 150 }) : Promise.resolve([]),
-    ]);
-
-    const entries = [];
-    const seenIds = new Set();
-
-    for (const dl of myDownloads) {
-      const rel = classifyRelease(dl.name);
-      if (rel.replayType !== "condensed" && rel.replayType !== "highlights") continue;
-      const matchedEvent = matchDownloadToEvent(dl.name, allArchive);
-      const built = buildTorBoxLibraryMeta(dl, matchedEvent, { origin, basePath });
-      if (!seenIds.has(built.meta.id)) {
-        seenIds.add(built.meta.id);
-        entries.push({ hasStreams: true, ...built });
-      }
-    }
-
-    for (const { archiveKey, event, streams } of allArchive) {
-      const hasCondensedStream = (streams || []).some(
-        (s) => s?.replayType === "condensed" || s?.replayType === "highlights",
-      );
-      const hasYt = Boolean(extractYoutubeId(event.strVideo));
-      if (!hasCondensedStream && !hasYt) continue;
-      const built = buildArchiveMatchMeta(event, archiveKey, { origin, basePath });
-      if (!seenIds.has(built.meta.id)) {
-        seenIds.add(built.meta.id);
-        entries.push({ hasStreams: hasCondensedStream, ...built });
-      }
-    }
-
-    entries.sort((a, b) => {
-      if (a.hasStreams !== b.hasStreams) return a.hasStreams ? -1 : 1;
-      return String(b.meta.releaseInfo || "").localeCompare(String(a.meta.releaseInfo || ""));
-    });
-    const metas = filterAndPaginateMetas(entries, extras);
-    return jsonResponse({ metas }, { cacheControl: `public, max-age=${catalogTtl}` });
-  }
-
-  // 3. My TorBox Sports Library Catalog
-  if (route.kind === "torbox-library") {
-    if (!torboxClient.isConfigured) {
-      return jsonResponse({ metas: [] }, { cacheControl: "no-store" });
-    }
-    const [downloads, allArchive] = await Promise.all([
-      torboxClient.listMyDownloads({ limit: 200 }),
-      loadAllArchiveEvents(store),
-    ]);
-    const entries = downloads
-      .filter((dl) => dl?.id && dl?.name && pickBestVideoFile(dl.files))
-      .map((dl) => ({ dl, matchedEvent: matchDownloadToEvent(dl.name, allArchive) }))
-      .filter(({ dl, matchedEvent }) => isLikelySportsDownload(dl.name, matchedEvent))
-      .map(({ dl, matchedEvent }) => buildTorBoxLibraryMeta(dl, matchedEvent, { origin, basePath }))
-      .sort((a, b) => String(b.meta.releaseInfo || "").localeCompare(String(a.meta.releaseInfo || "")));
-
-    const metas = filterAndPaginateMetas(entries, extras);
-    return jsonResponse({ metas }, { cacheControl: "public, max-age=120" });
   }
 
   // 4. Recent (<30d) Sports Replay Companion Catalogs
@@ -432,7 +378,7 @@ async function handleMetaRequest({ type, itemId, env, ctx, origin, basePath, dep
   return jsonResponse({ meta: null }, { status: 404 });
 }
 
-async function handleStreamRequest({ type, itemId, env, origin, basePath, deps }) {
+async function handleStreamRequest({ type, itemId, env, origin, basePath, deps, guest = false }) {
   if (type !== "movie") return jsonResponse({ streams: [] });
   const { sportsDbClient, torboxClient, store } = createClients(env, { ...deps, maxSubrequests: 4 });
 
@@ -479,11 +425,16 @@ async function handleStreamRequest({ type, itemId, env, origin, basePath, deps }
 
     const sportKey = ARCHIVE_SPORTS[found.archiveKey]?.sportKey || "rugby";
     const queries = buildSearchQueries(found.event, sportKey);
-    const indexedStreams = Array.isArray(found.streams) ? found.streams : [];
+    const allIndexed = Array.isArray(found.streams) ? found.streams : [];
+    // Guests only ever get instant OK.ru streams (no TorBox / Usenet on the owner's account)
+    const indexedStreams = guest ? allIndexed.filter((s) => s?.kind === "okru") : allIndexed;
+
+    const hasInstantOkRu = indexedStreams.some((s) => s?.kind === "okru" && s.videoId);
 
     let myDownloads = [];
     let searchResults = [];
-    if (torboxClient.isConfigured && queries.length) {
+    // Rugby24 / OK.ru instant streams win outright: skip TorBox round-trips entirely for a fast response
+    if (!guest && !hasInstantOkRu && torboxClient.isConfigured && queries.length) {
       if (indexedStreams.length > 0) {
         // Pre-indexed NZBFinder streams are already in KV; only check user's personal TorBox library for instant-play
         myDownloads = await torboxClient.searchMyDownloads(queries[0], { limit: 20 });
@@ -508,6 +459,7 @@ async function handleStreamRequest({ type, itemId, env, origin, basePath, deps }
       searchResults,
       origin,
       basePath,
+      maxStreams: 1,
     });
     return jsonResponse({ streams }, { cacheControl: "public, max-age=180" });
   }
@@ -542,6 +494,11 @@ async function handlePlayRequest({ request, mode, kind, idOrToken, fileId, archi
     const rec = bundle?.[idOrToken];
     const idx = Number(streamIndex);
     const entry = Number.isInteger(idx) && idx >= 0 ? rec?.streams?.[idx] : null;
+    if (entry?.kind === "okru" && entry.videoId) {
+      const target = new URL(request.url);
+      target.pathname = target.pathname.replace(/\/play\/archive\/.*$/, `/play/okru/${encodeURIComponent(entry.videoId)}`);
+      return new Response(null, { status: 302, headers: { Location: target.href, "Cache-Control": "no-store", ...CORS_HEADERS } });
+    }
     if (!entry?.url) {
       return jsonResponse({ error: "Archived stream entry not found." }, { status: 404 });
     }
@@ -592,6 +549,134 @@ async function handlePlayRequest({ request, mode, kind, idOrToken, fileId, archi
   }
 
   return textResponse("Not found", { status: 404 });
+}
+
+const OKRU_RESOLVE_TTL_SECONDS = 600;
+const okruMemoryCache = new Map(); // videoId -> { expiresAt, data } (per-isolate fast path)
+
+function okruCacheKey(videoId) {
+  return new Request(`https://okru-resolve.internal/v1/${encodeURIComponent(videoId)}`);
+}
+
+async function getOkRuSource(videoId, { fetchImpl, cacheStorage, fresh = false, nowMs = Date.now() }) {
+  if (!fresh) {
+    const mem = okruMemoryCache.get(videoId);
+    if (mem && mem.expiresAt > nowMs) return mem.data;
+    if (cacheStorage) {
+      try {
+        const hit = await cacheStorage.match(okruCacheKey(videoId));
+        if (hit) {
+          const data = await hit.json();
+          okruMemoryCache.set(videoId, { expiresAt: nowMs + OKRU_RESOLVE_TTL_SECONDS * 1000, data });
+          return data;
+        }
+      } catch {
+        // Ignore edge cache read failures
+      }
+    }
+  }
+
+  const resolved = await resolveOkRuStreams(videoId, { fetchImpl, userAgent: OKRU_USER_AGENT });
+  if (!resolved) return null;
+  const data = { videos: resolved.videos, title: resolved.title, duration: resolved.duration };
+  okruMemoryCache.set(videoId, { expiresAt: nowMs + OKRU_RESOLVE_TTL_SECONDS * 1000, data });
+  if (cacheStorage) {
+    try {
+      await cacheStorage.put(
+        okruCacheKey(videoId),
+        new Response(JSON.stringify(data), {
+          headers: { "Content-Type": "application/json", "Cache-Control": `public, max-age=${OKRU_RESOLVE_TTL_SECONDS}` },
+        }),
+      );
+    } catch {
+      // Ignore edge cache write failures
+    }
+  }
+  return data;
+}
+
+async function invalidateOkRuSource(videoId, cacheStorage) {
+  okruMemoryCache.delete(videoId);
+  if (cacheStorage) {
+    try {
+      await cacheStorage.delete(okruCacheKey(videoId));
+    } catch {
+      // Ignore
+    }
+  }
+}
+
+async function fetchOkRuUpstream(videoUrl, { method, range, fetchImpl }) {
+  const headers = {
+    "User-Agent": OKRU_USER_AGENT,
+    Referer: "https://ok.ru/",
+    Origin: "https://ok.ru",
+    Accept: "*/*",
+  };
+  if (range) headers.Range = range;
+  let res = await fetchImpl(videoUrl, { method, headers, redirect: "follow" });
+  if (method === "HEAD" && res.status === 405) {
+    res = await fetchImpl(videoUrl, { method: "GET", headers: { ...headers, Range: range || "bytes=0-0" }, redirect: "follow" });
+  }
+  return res;
+}
+
+/**
+ * GET/HEAD /play/okru/:videoId — streams the signed okcdn.ru MP4 through the Worker.
+ * okcdn binds signed URLs to the resolving IP + User-Agent, so the Worker both resolves and fetches,
+ * forwarding the player's Range header and piping the 206 body straight through (no buffering).
+ */
+async function handleOkRuPlayRequest({ request, videoId, deps }) {
+  const fetchImpl = deps.fetchImpl || fetch;
+  const cacheStorage = deps.cacheStorage === undefined
+    ? (typeof caches !== "undefined" ? caches.default : null)
+    : deps.cacheStorage;
+  const preferred = new URL(request.url).searchParams.get("q") || "";
+  const range = request.headers.get("Range") || "";
+  const method = request.method === "HEAD" ? "HEAD" : "GET";
+
+  let source = await getOkRuSource(videoId, { fetchImpl, cacheStorage });
+  let video = pickOkRuVideo(source?.videos, { preferred });
+  if (!video) {
+    return jsonResponse({ error: "OK.ru video unavailable." }, { status: 502 });
+  }
+
+  let upstream = await fetchOkRuUpstream(video.url, { method, range, fetchImpl });
+  if ([401, 403, 404, 410].includes(upstream.status)) {
+    // Signed URL expired or bound to a different egress IP: re-resolve once
+    await invalidateOkRuSource(videoId, cacheStorage);
+    source = await getOkRuSource(videoId, { fetchImpl, cacheStorage, fresh: true });
+    video = pickOkRuVideo(source?.videos, { preferred });
+    if (!video) return jsonResponse({ error: "OK.ru video unavailable." }, { status: 502 });
+    upstream = await fetchOkRuUpstream(video.url, { method, range, fetchImpl });
+  }
+
+  if (upstream.status === 416) {
+    return new Response(null, {
+      status: 416,
+      headers: { "Content-Range": upstream.headers.get("Content-Range") || "", ...CORS_HEADERS },
+    });
+  }
+  if (!upstream.ok) {
+    return jsonResponse({ error: `OK.ru CDN returned HTTP ${upstream.status}` }, { status: 502 });
+  }
+
+  const headers = new Headers({
+    "Content-Type": (upstream.headers.get("Content-Type") || "").includes("video") ? upstream.headers.get("Content-Type") : "video/mp4",
+    "Accept-Ranges": "bytes",
+    "Cache-Control": "no-store",
+    "Access-Control-Expose-Headers": "Content-Length, Content-Range, Accept-Ranges",
+    ...CORS_HEADERS,
+  });
+  for (const h of ["Content-Length", "Content-Range", "Last-Modified", "ETag"]) {
+    const v = upstream.headers.get(h);
+    if (v) headers.set(h, v);
+  }
+  if (method === "HEAD" && upstream.body) {
+    // HEAD fell back to a 1-byte GET; drop the body
+    upstream.body.cancel?.().catch?.(() => {});
+  }
+  return new Response(method === "HEAD" ? null : upstream.body, { status: upstream.status, headers });
 }
 
 async function handlePosterRequest({ request, sportKey, itemId, isArchive = false, env, deps }) {
@@ -680,13 +765,29 @@ async function handlePosterRequest({ request, sportKey, itemId, isArchive = fals
   return response;
 }
 
+async function handleManifestRequest(env, deps = {}, { guest = false } = {}) {
+  // Genre pickers list every league actually present in each archive row
+  const { store } = createClients(env, deps);
+  const leaguesByArchive = {};
+  for (const key of CATALOG_ARCHIVE_KEYS) {
+    const bundle = await store.getArchiveBundle(key);
+    leaguesByArchive[key] = [...new Set(
+      Object.values(bundle || {})
+        .filter((rec) => rec?.event)
+        .map((rec) => displayLeagueName(rec.event, key))
+        .filter(Boolean),
+    )];
+  }
+  return jsonResponse(buildManifest({ leaguesByArchive, guest }), { cacheControl: "public, max-age=3600" });
+}
+
 async function handleHealthRequest(env, deps = {}) {
   const { torboxClient, store } = createClients(env, deps);
   const torboxUser = torboxClient.isConfigured ? await torboxClient.getUserInfo().catch(() => null) : null;
 
   const summary = {
     ok: true,
-    version: "2.0.0",
+    version: ADDON_VERSION,
     configured: {
       sportsReplay: Boolean(env.SPORTS_REPLAY_MANIFEST),
       torbox: torboxClient.isConfigured,
@@ -699,7 +800,7 @@ async function handleHealthRequest(env, deps = {}) {
     sportsReplayCache: {},
   };
 
-  for (const archiveKey of ARCHIVE_KEYS) {
+  for (const archiveKey of CATALOG_ARCHIVE_KEYS) {
     const bundle = await store.getArchiveBundle(archiveKey);
     const vals = Object.values(bundle || {});
     summary.archive12m[archiveKey] = {
@@ -710,7 +811,7 @@ async function handleHealthRequest(env, deps = {}) {
     };
   }
 
-  for (const sportKey of ["rugby", "basketball", "football", "mma"]) {
+  for (const sportKey of ["rugby", "mma"]) {
     const events = await store.getEventBundle(sportKey);
     const teams = await store.getTeamBundle(sportKey);
     const eventVals = Object.values(events);
@@ -726,6 +827,18 @@ async function handleHealthRequest(env, deps = {}) {
   return jsonResponse(summary, { cacheControl: "no-store" });
 }
 
+export const GUEST_CATALOG_IDS = ["archive-rugby-union", "archive-rugby-league"];
+
+function isGuestAllowedPath(path) {
+  if (path === "/" || path === "/manifest.json") return true;
+  const catalog = path.match(/^\/catalog\/movie\/([^/]+?)(?:\/[^/]+)?\.json$/);
+  if (catalog) return GUEST_CATALOG_IDS.includes(decodeURIComponent(catalog[1]));
+  if (/^\/(?:meta|stream)\/movie\/sportsdb(?::|%3A)/i.test(path)) return true;
+  if (/^\/play\/okru\/\d{6,}$/.test(path)) return true;
+  if (/^\/poster\/archive\/rugby-(?:union|league)\//.test(path)) return true;
+  return false;
+}
+
 export async function handleFetch(request, env, ctx, deps = {}) {
   if (request.method === "OPTIONS") {
     return new Response(null, { status: 204, headers: CORS_HEADERS });
@@ -735,18 +848,30 @@ export async function handleFetch(request, env, ctx, deps = {}) {
   }
 
   const url = new URL(request.url);
-  const stripped = stripTokenPrefix(url.pathname, env.ADDON_TOKEN);
+  let stripped = stripTokenPrefix(url.pathname, env.ADDON_TOKEN);
+  let guest = false;
+  if (!stripped) {
+    // Guest links (GUEST_TOKENS, comma-separated): rugby rows + instant OK.ru streams only, never TorBox
+    for (const token of String(env.GUEST_TOKENS || "").split(",").map((t) => t.trim()).filter(Boolean)) {
+      stripped = stripTokenPrefix(url.pathname, token);
+      if (stripped) {
+        guest = true;
+        break;
+      }
+    }
+  }
   if (!stripped) return textResponse("Not found", { status: 404 });
 
   const { basePath, path } = stripped;
   const origin = url.origin;
 
+  if (guest && !isGuestAllowedPath(path)) {
+    return textResponse("Not found", { status: 404 });
+  }
+
   try {
     if (path === "/" || path === "/manifest.json") {
-      return jsonResponse(
-        buildManifest({ torboxEnabled: Boolean(env.TORBOX_API_KEY) }),
-        { cacheControl: "public, max-age=3600" },
-      );
+      return await handleManifestRequest(env, deps, { guest });
     }
 
     if (path === "/health") {
@@ -772,6 +897,7 @@ export async function handleFetch(request, env, ctx, deps = {}) {
     const catalogMatch = path.match(/^\/catalog\/(movie|series)\/([^/]+?)(?:\/([^/]+))?\.json$/);
     if (catalogMatch) {
       return await handleCatalogRequest({
+        guest,
         type: catalogMatch[1],
         catalogId: decodeURIComponent(catalogMatch[2]),
         extras: parseExtraSegment(catalogMatch[3] ? decodeURIComponent(catalogMatch[3]) : ""),
@@ -800,6 +926,7 @@ export async function handleFetch(request, env, ctx, deps = {}) {
     const streamMatch = path.match(/^\/stream\/(movie|series)\/(.+)\.json$/);
     if (streamMatch) {
       return await handleStreamRequest({
+        guest,
         type: streamMatch[1],
         itemId: decodeURIComponent(streamMatch[2]),
         env,
@@ -807,6 +934,12 @@ export async function handleFetch(request, env, ctx, deps = {}) {
         basePath,
         deps,
       });
+    }
+
+    // /play/okru/:videoId (Rugby24 -> OK.ru 206 Range proxy)
+    const playOkRuMatch = path.match(/^\/play\/okru\/(\d{6,})$/);
+    if (playOkRuMatch) {
+      return await handleOkRuPlayRequest({ request, videoId: playOkRuMatch[1], deps });
     }
 
     // /play/library/:kind/:id/:fileId

@@ -46,3 +46,4 @@ jobs:
           DAYS="${{ github.event.inputs.days || '7' }}"
           ENRICH="${{ github.event.inputs.enrich || '2' }}"
           node scripts/backfill-nzbfinder.mjs "$SPORT" "--days=$DAYS" "--enrich=$ENRICH"
+

@@ -174,3 +174,23 @@ test("enriches team series using lookupteam.php on free tier via knownTeamId", a
   assert.equal(team?.strStadium, "The Recreation Ground");
   assert.equal(team?.strFanart1, "https://r2.thesportsdb.com/images/media/team/fanart/bath.jpg");
 });
+
+test("waitOn429Ms retries after a rate limit instead of giving up", async () => {
+  const { SportsDbClient } = await import("../src/sportsdb/client.js");
+  let calls = 0;
+  const client = new SportsDbClient({
+    maxSubrequests: 5,
+    waitOn429Ms: 1,
+    fetchImpl: async (url) => {
+      calls += 1;
+      assert.doesNotMatch(String(url), /__retry/);
+      return calls === 1
+        ? new Response("slow down", { status: 429 })
+        : new Response(JSON.stringify({ events: [{ idEvent: "1", strEvent: "A vs B" }] }), { status: 200 });
+    },
+  });
+  const events = await client.fetchPastLeagueEvents("4414");
+  assert.equal(events.length, 1);
+  assert.equal(client.rateLimited, false);
+  assert.equal(calls, 2);
+});

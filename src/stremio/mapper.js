@@ -6,10 +6,11 @@ import {
   normalizeKey,
 } from "../sportsdb/aliases.js";
 import {
-  ARCHIVE_KEYS,
   ARCHIVE_SPORTS,
-  archiveGenresFor,
+  CATALOG_ARCHIVE_KEYS,
   archiveSportForCatalogId,
+  displayLeagueName,
+  genresForArchive,
 } from "../sportsdb/leagues.js";
 import {
   cleanEpisodeOverview,
@@ -25,7 +26,7 @@ import {
 import { normalizeDownloadKind, pickBestVideoFile } from "../torbox/client.js";
 
 export const ADDON_ID = "com.sportsdb.replay.companion";
-export const ADDON_VERSION = "2.0.0";
+export const ADDON_VERSION = "2.2.0";
 export const PAGE_SIZE = 50;
 
 const RUGBY_GENRES = [
@@ -43,18 +44,16 @@ const RUGBY_GENRES = [
   "Rugby Union",
 ];
 
-const BASKETBALL_GENRES = ["NBA", "NCAA Men's Basketball", "EuroLeague", "WNBA"];
-const FOOTBALL_GENRES = ["NFL", "NCAA Football"];
 
-export function buildManifest({ version = ADDON_VERSION, torboxEnabled = false } = {}) {
+export function buildManifest({ version = ADDON_VERSION, leaguesByArchive = {}, guest = false } = {}) {
   const standardExtras = [
     { name: "search", isRequired: false },
     { name: "skip", isRequired: false },
   ];
 
-  const archiveCatalogs = ARCHIVE_KEYS.map((key) => {
+  const archiveCatalogs = CATALOG_ARCHIVE_KEYS.map((key) => {
     const cfg = ARCHIVE_SPORTS[key];
-    const genres = archiveGenresFor(key);
+    const genres = genresForArchive(key, leaguesByArchive[key] || []);
     return {
       type: "movie",
       id: cfg.catalogId,
@@ -66,22 +65,8 @@ export function buildManifest({ version = ADDON_VERSION, torboxEnabled = false }
   });
 
   const catalogs = [
-    // 12-Month Archive Catalogs (TheSportsDB + TorBox Search/Usenet/Highlights)
+    // 12-Month Archive Catalogs (TheSportsDB artwork + Rugby24/OK.ru instant streams + TorBox)
     ...archiveCatalogs,
-    {
-      type: "movie",
-      id: "archive-condensed",
-      name: "Condensed & Highlights",
-      extra: standardExtras,
-    },
-    ...(torboxEnabled
-      ? [{
-          type: "movie",
-          id: "torbox-library",
-          name: "My TorBox Sports Library",
-          extra: standardExtras,
-        }]
-      : []),
 
     // Recent (<30d) Sports Replay Companion Catalogs (streams stay on Sports Replay)
     {
@@ -101,24 +86,6 @@ export function buildManifest({ version = ADDON_VERSION, torboxEnabled = false }
     })),
     {
       type: "movie",
-      id: "sportsdb-basketball",
-      name: "Basketball (Recent)",
-      extra: [
-        { name: "genre", isRequired: false, options: BASKETBALL_GENRES },
-        ...standardExtras,
-      ],
-    },
-    {
-      type: "movie",
-      id: "sportsdb-football",
-      name: "American Football (Recent)",
-      extra: [
-        { name: "genre", isRequired: false, options: FOOTBALL_GENRES },
-        ...standardExtras,
-      ],
-    },
-    {
-      type: "movie",
       id: "sportsdb-mma",
       name: "UFC / MMA (Recent)",
       extra: standardExtras,
@@ -129,26 +96,32 @@ export function buildManifest({ version = ADDON_VERSION, torboxEnabled = false }
       name: "Rugby Teams",
       extra: standardExtras,
     },
-    {
-      type: "series",
-      id: "sportsdb-basketball-teams",
-      name: "Basketball Teams",
-      extra: standardExtras,
-    },
-    {
-      type: "series",
-      id: "sportsdb-football-teams",
-      name: "Football Teams",
-      extra: standardExtras,
-    },
   ];
+
+  if (guest) {
+    // Shareable guest install: just the rugby rows with instant streams
+    return {
+      id: `${ADDON_ID}.guest`,
+      version,
+      name: "Rugby Replays (Instant)",
+      description: "12-month Rugby Union & Rugby League replays with TheSportsDB artwork and instant HD streams.",
+      resources: [
+        { name: "catalog", types: ["movie"] },
+        { name: "meta", types: ["movie"], idPrefixes: ["sportsdb:"] },
+        { name: "stream", types: ["movie"], idPrefixes: ["sportsdb:"] },
+      ],
+      types: ["movie"],
+      catalogs: archiveCatalogs.filter((c) => c.id === "archive-rugby-union" || c.id === "archive-rugby-league"),
+      behaviorHints: { configurable: false, adult: false, p2p: false },
+    };
+  }
 
   return {
     id: ADDON_ID,
     version,
     name: "Sports Replay+ (SportsDB)",
     description:
-      "12-month Rugby Union, Rugby League, UFC, NBA, NFL & Cricket replay catalogs with TheSportsDB artwork and TorBox streaming, plus companion metadata for Sports Replay on Nuvio TV.",
+      "12-month Rugby Union, Rugby League & UFC replay catalogs with TheSportsDB artwork, instant Rugby24/OK.ru streams and TorBox, plus companion metadata for Sports Replay on Nuvio TV.",
     resources: [
       { name: "catalog", types: ["movie", "series"] },
       {
@@ -275,7 +248,7 @@ export function buildArchiveMatchMeta(event, archiveKey, { origin = "", basePath
   const background = event.strThumb || event.strBanner || fallbackPoster || undefined;
   const logo = event.strLeagueBadge || undefined;
   const displayName = event.strEvent || [event.strHomeTeam, event.strAwayTeam].filter(Boolean).join(" vs ");
-  const league = event.strLeague || cfg.sportLabel;
+  const league = displayLeagueName(event, archiveKey) || event.strLeague || cfg.sportLabel;
   const date = event.dateEvent || "";
   const genres = [...new Set([cfg.sportLabel, league].filter(Boolean))];
 
@@ -497,21 +470,17 @@ export function filterAndPaginateMetas(entries, extras = {}, pageSize = PAGE_SIZ
 export function resolveCatalogRoute(type, catalogId) {
   if (type === "movie") {
     const archiveCfg = archiveSportForCatalogId(catalogId);
-    if (archiveCfg) return { kind: "archive", archiveKey: archiveCfg.archiveKey, sportKey: archiveCfg.sportKey };
-    if (catalogId === "archive-condensed") return { kind: "condensed" };
-    if (catalogId === "torbox-library") return { kind: "torbox-library" };
+    if (archiveCfg && CATALOG_ARCHIVE_KEYS.includes(archiveCfg.archiveKey)) {
+      return { kind: "archive", archiveKey: archiveCfg.archiveKey, sportKey: archiveCfg.sportKey };
+    }
 
     if (catalogId === "sportsdb-rugby") return { kind: "replay", sportKey: "rugby", categoryFilter: null };
     const rugbyRow = RUGBY_COMPETITION_ROWS.find((row) => row.id === catalogId);
     if (rugbyRow) return { kind: "replay", sportKey: "rugby", categoryFilter: rugbyRow.category };
-    if (catalogId === "sportsdb-basketball") return { kind: "replay", sportKey: "basketball", categoryFilter: null };
-    if (catalogId === "sportsdb-football") return { kind: "replay", sportKey: "football", categoryFilter: null };
     if (catalogId === "sportsdb-mma") return { kind: "replay", sportKey: "mma", categoryFilter: null };
   }
   if (type === "series") {
     if (catalogId === "sportsdb-rugby-teams") return { kind: "replay-series", sportKey: "rugby" };
-    if (catalogId === "sportsdb-basketball-teams") return { kind: "replay-series", sportKey: "basketball" };
-    if (catalogId === "sportsdb-football-teams") return { kind: "replay-series", sportKey: "football" };
   }
   return null;
 }

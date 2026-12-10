@@ -132,7 +132,10 @@ export class SportsDbClient {
     maxSubrequests = 16,
     minIntervalMs = 0,
     enableWebsiteFallback = true,
+    waitOn429Ms = 0,
   } = {}) {
+    // When > 0 (slow CLI backfills), a 429 waits and retries up to 3 times instead of stopping
+    this.waitOn429Ms = Math.max(Number(waitOn429Ms || 0), 0);
     this.apiKey = String(apiKey || "123").trim();
     this.apiBase = String(apiBase || DEFAULT_API_BASE).replace(/\/$/, "");
     this.fetchImpl = (...args) => fetchImpl(...args);
@@ -169,6 +172,7 @@ export class SportsDbClient {
 
     const url = new URL(`${this.apiBase}/${encodeURIComponent(this.apiKey)}/${endpointPath}`);
     for (const [k, v] of Object.entries(params)) {
+      if (k === "__retry") continue;
       if (v !== undefined && v !== null && v !== "") url.searchParams.set(k, String(v));
     }
 
@@ -178,6 +182,11 @@ export class SportsDbClient {
       });
       this.lastStatus = res.status;
       if (res.status === 429) {
+        if (this.waitOn429Ms > 0 && (params.__retry || 0) < 3) {
+          await new Promise((resolve) => setTimeout(resolve, this.waitOn429Ms));
+          this.subrequestsUsed -= 1;
+          return this.fetchJson(endpointPath, { ...params, __retry: (params.__retry || 0) + 1 });
+        }
         this.rateLimited = true;
         return null;
       }
@@ -228,6 +237,14 @@ export class SportsDbClient {
     if (!data) return null;
     const events = Array.isArray(data?.events) ? data.events : [];
     return events.map((ev) => sanitizeEventRecord(ev)).filter(Boolean);
+  }
+
+  /** Most recent results for a league (`eventspastleague.php`), sanitized. */
+  async fetchPastLeagueEvents(idLeague) {
+    if (!idLeague) return [];
+    const data = await this.fetchJson("eventspastleague.php", { id: idLeague });
+    const events = Array.isArray(data?.events) ? data.events : [];
+    return events.map((ev) => sanitizeEventRecord(ev)).filter((ev) => ev?.idEvent);
   }
 
   async fetchEventsByDay(date, sportKey) {

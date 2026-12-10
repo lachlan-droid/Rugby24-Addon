@@ -22,7 +22,17 @@ await loadDevVars();
 
 const apiToken = process.env.CLOUDFLARE_API_TOKEN;
 const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
-const namespaceId = process.env.CLOUDFLARE_KV_NAMESPACE_ID;
+async function readKvNamespaceFromWrangler() {
+  try {
+    const raw = await readFile(join(process.cwd(), "wrangler.toml"), "utf8");
+    const m = raw.match(/binding\s*=\s*"SPORTSDB_CACHE"[\s\S]*?id\s*=\s*"([a-f0-9]+)"/i);
+    return m ? m[1] : "";
+  } catch {
+    return "";
+  }
+}
+
+const namespaceId = process.env.CLOUDFLARE_KV_NAMESPACE_ID || (await readKvNamespaceFromWrangler());
 const manifestUrl = process.env.SPORTS_REPLAY_MANIFEST || "";
 const mode = (process.argv[2] || "all").toLowerCase(); // "all" | "recent" | "archive"
 

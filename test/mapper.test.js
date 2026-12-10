@@ -11,7 +11,7 @@ import {
 
 test("manifest scopes stream strictly to sportsdb:/torbox: and includes 12m archive catalogs", () => {
   const manifest = buildManifest({ torboxEnabled: true });
-  assert.equal(manifest.version, "2.0.0");
+  assert.equal(manifest.version, "2.2.0");
   const streamRes = manifest.resources.find((r) => r.name === "stream");
   assert.deepEqual(streamRes.idPrefixes, ["sportsdb:", "torbox:"]);
   assert.equal(streamRes.idPrefixes.includes("sports-replay:"), false);
@@ -21,13 +21,14 @@ test("manifest scopes stream strictly to sportsdb:/torbox: and includes 12m arch
   assert.ok(manifest.catalogs.some((c) => c.id === "archive-rugby-union" && c.type === "movie"));
   assert.ok(manifest.catalogs.some((c) => c.id === "archive-rugby-league" && c.type === "movie"));
   assert.ok(manifest.catalogs.some((c) => c.id === "archive-ufc" && c.type === "movie"));
-  assert.ok(manifest.catalogs.some((c) => c.id === "archive-nba" && c.type === "movie"));
-  assert.ok(manifest.catalogs.some((c) => c.id === "archive-nfl" && c.type === "movie"));
-  assert.ok(manifest.catalogs.some((c) => c.id === "archive-cricket" && c.type === "movie"));
-  assert.ok(manifest.catalogs.some((c) => c.id === "archive-condensed" && c.type === "movie"));
-  assert.ok(manifest.catalogs.some((c) => c.id === "torbox-library" && c.type === "movie"));
+  assert.ok(!manifest.catalogs.some((c) => c.id === "archive-nba"));
+  assert.ok(!manifest.catalogs.some((c) => c.id === "archive-nfl"));
+  assert.ok(!manifest.catalogs.some((c) => c.id === "archive-cricket"));
+  assert.ok(!manifest.catalogs.some((c) => c.id === "archive-condensed"));
+  assert.ok(!manifest.catalogs.some((c) => c.id === "torbox-library"));
   assert.ok(manifest.catalogs.some((c) => c.id === "sportsdb-rugby" && c.type === "movie"));
   assert.ok(manifest.catalogs.some((c) => c.id === "sportsdb-rugby-teams" && c.type === "series"));
+  assert.ok(!manifest.catalogs.some((c) => /basketball|football/.test(c.id)));
 });
 
 test("buildMatchMeta populates Nuvio TV landscape fields, logo, genres plural, and defaultVideoId", () => {

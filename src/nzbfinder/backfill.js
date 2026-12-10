@@ -519,7 +519,10 @@ export async function backfillSportFromNzbFinder({
     freshlySeenIds.add(idEvent);
 
     // On full 12m rebuilds replace streams cleanly with fresh validated set; on incremental runs merge with existing
-    const prevStreams = maxAgeDays >= 300 ? [] : (Array.isArray(bundle[idEvent]?.streams) ? bundle[idEvent].streams : []);
+    const existingStreams = Array.isArray(bundle[idEvent]?.streams) ? bundle[idEvent].streams : [];
+    // Rugby24/OK.ru instant streams are owned by the Rugby24 sync and always survive NZB rebuilds
+    const okruStreams = existingStreams.filter((s) => s?.kind === "okru");
+    const prevStreams = maxAgeDays >= 300 ? [] : existingStreams.filter((s) => s?.kind !== "okru");
     const mergedStreams = [...prevStreams];
     for (const s of item.streams) {
       if (!mergedStreams.some((x) => x.title === s.title)) mergedStreams.push(s);
@@ -530,7 +533,8 @@ export async function backfillSportFromNzbFinder({
       (s.quality === "4K" ? 40 : s.quality === "1080p" ? 30 : s.quality === "720p" ? 15 : 0);
     mergedStreams.sort((a, b) => streamWeight(b) - streamWeight(a));
 
-    const record = await store.setArchiveEvent(archiveKey, sportKey, event, nowIso, mergedStreams.slice(0, 10));
+    const finalStreams = [...okruStreams, ...mergedStreams].slice(0, 10);
+    const record = await store.setArchiveEvent(archiveKey, sportKey, event, nowIso, finalStreams);
     if (record) storedCount += 1;
   }
 

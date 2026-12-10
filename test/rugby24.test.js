@@ -1,0 +1,396 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  extractOkRuIds,
+  extractSlugDate,
+  parseOkRuEmbedHtml,
+  parseRugby24Url,
+  parseSitemapXml,
+  pickOkRuVideo,
+  resolveOkRuStreams,
+} from "../src/rugby24/client.js";
+import {
+  backfillFromRugby24,
+  findMatchingArchiveEvent,
+  mergeOkRuStream,
+  selectRugby24Matches,
+} from "../src/rugby24/backfill.js";
+import { KvBundleStore } from "../src/cache/store.js";
+
+const NOW = Date.parse("2026-12-10T12:00:00Z");
+
+function okRuEmbedHtml(videos, title = "Chiefs v Crusaders") {
+  const metadata = JSON.stringify({
+    movie: { title, duration: 6400, poster: "https://i.okcdn.ru/poster.jpg" },
+    hlsManifestUrl: "https://vd1.okcdn.ru/video.m3u8",
+    videos,
+  });
+  const options = JSON.stringify({ flashvars: { metadata } });
+  const escaped = options.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+  return `<html><body><div data-module="OKVideo" data-options="${escaped}" data-player-container-id="x"></div></body></html>`;
+}
+
+const SITEMAP = `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>https://rugby24.net/publ/super_rugby/chiefs-v-crusaders-full-match-replay-super-rugby-pacific-semi-final-12-june-2026/1-1-0-5001</loc><lastmod>2026-06-13</lastmod></url>
+  <url><loc>https://rugby24.net/publ/nrl/penrith-panthers-v-melbourne-storm-full-match-replay-nrl-grand-final-4-october-2026/2-1-0-5002</loc><lastmod>2026-10-05</lastmod></url>
+  <url><loc>https://rugby24.net/publ/top14/toulouse-vs-la-rochelle-highlights-top-14-1-november-2026/1-1-0-5003</loc><lastmod>2026-11-02</lastmod></url>
+  <url><loc>https://rugby24.net/publ/docs/all-heart-documentary-full-match-replay-3-march-2026/1-1-0-5004</loc><lastmod>2026-03-04</lastmod></url>
+  <url><loc>https://rugby24.net/publ/six_nations/england-v-france-full-match-replay-six-nations-16-march-2024/1-1-0-5005</loc><lastmod>2024-03-17</lastmod></url>
+  <url><loc>https://rugby24.net/publ/prem/bath-v-saracens-full-match-replay-premiership-rugby-round-5-29-november-2026/1-1-0-5006</loc><lastmod>2026-11-30</lastmod></url>
+</urlset>`;
+
+test("parseSitemapXml extracts loc + lastmod", () => {
+  const entries = parseSitemapXml(SITEMAP);
+  assert.equal(entries.length, 6);
+  assert.match(entries[0].url, /chiefs-v-crusaders/);
+  assert.equal(entries[0].lastmod, "2026-06-13");
+});
+
+test("parseRugby24Url parses teams, competition, archive key and date", () => {
+  const su = parseRugby24Url("https://rugby24.net/publ/super_rugby/chiefs-v-crusaders-full-match-replay-super-rugby-pacific-semi-final-12-june-2026/1-1-0-5001");
+  assert.equal(su.homeTeam, "Chiefs");
+  assert.equal(su.awayTeam, "Crusaders");
+  assert.equal(su.title, "Chiefs vs Crusaders");
+  assert.equal(su.competition, "Super Rugby");
+  assert.equal(su.league, "Super Rugby");
+  assert.equal(su.archiveKey, "rugby-union");
+  assert.equal(su.dateEvent, "2026-06-12");
+  assert.equal(su.round, "Semi Final");
+  assert.equal(su.isFullMatch, true);
+
+  const nrl = parseRugby24Url("https://rugby24.net/publ/nrl/penrith-panthers-v-melbourne-storm-full-match-replay-nrl-grand-final-4-october-2026/2-1-0-5002");
+  assert.equal(nrl.homeTeam, "Penrith Panthers");
+  assert.equal(nrl.awayTeam, "Melbourne Storm");
+  assert.equal(nrl.archiveKey, "rugby-league");
+  assert.equal(nrl.dateEvent, "2026-10-04");
+
+  const origin = parseRugby24Url("https://rugby24.net/publ/x/qld-maroons-vs-nsw-blues-full-match-replay-state-of-origin-game-2-24-june-2026/1");
+  assert.equal(origin.archiveKey, "rugby-league");
+  assert.equal(origin.competition, "State of Origin");
+  assert.equal(origin.awayTeam, "NSW Blues");
+
+  const hl = parseRugby24Url("https://rugby24.net/publ/top14/toulouse-vs-la-rochelle-highlights-top-14-1-november-2026/1-1-0-5003");
+  assert.equal(hl.isHighlights, true);
+  assert.equal(hl.isFullMatch, false);
+  assert.equal(hl.league, "Top 14");
+
+  assert.equal(parseRugby24Url("https://rugby24.net/publ/docs/all-heart-documentary-full-match-replay-3-march-2026/1").isJunk, true);
+  assert.equal(parseRugby24Url("https://rugby24.net/publ/x/a_v_b_full_match_replay_urc/1", { lastmod: "2026-11-01T10:00:00+00:00" }).dateEvent, "2026-11-01");
+});
+
+test("extractSlugDate handles common formats", () => {
+  assert.equal(extractSlugDate("12th june 2026"), "2026-06-12");
+  assert.equal(extractSlugDate("june 12 2026"), "2026-06-12");
+  assert.equal(extractSlugDate("2026 06 12"), "2026-06-12");
+  assert.equal(extractSlugDate("31 feb 2026"), "");
+});
+
+test("selectRugby24Matches keeps recent full matches only, newest first", () => {
+  const matches = selectRugby24Matches(parseSitemapXml(SITEMAP), { days: 365, nowMs: NOW });
+  assert.deepEqual(matches.map((m) => m.dateEvent), ["2026-11-29", "2026-10-04", "2026-06-12"]);
+  const week = selectRugby24Matches(parseSitemapXml(SITEMAP), { days: 14, nowMs: NOW });
+  assert.equal(week.length, 1);
+  const withHl = selectRugby24Matches(parseSitemapXml(SITEMAP), { days: 365, fullOnly: false, nowMs: NOW });
+  assert.equal(withHl.length, 4);
+});
+
+test("extractOkRuIds finds embed ids from match page HTML", () => {
+  const html = `<iframe src="//ok.ru/videoembed/14613193362132" allowfullscreen></iframe>
+    <a href="https://ok.ru/video/14613193362999">Server 2</a>
+    <iframe src="//ok.ru/videoembed/14613193362132"></iframe>`;
+  assert.deepEqual(extractOkRuIds(html), ["14613193362132", "14613193362999"]);
+  assert.deepEqual(extractOkRuIds("<p>no video</p>"), []);
+});
+
+test("parseOkRuEmbedHtml parses data-options and sorts highest quality first", () => {
+  const html = okRuEmbedHtml([
+    { name: "sd", url: "https://vd1.okcdn.ru/?id=1&type=2" },
+    { name: "full", url: "https://vd1.okcdn.ru/?id=1&type=5" },
+    { name: "hd", url: "https://vd1.okcdn.ru/?id=1&type=3" },
+    { name: "quad", url: "https://vd1.okcdn.ru/?id=1&type=6", disallowed: true },
+  ]);
+  const parsed = parseOkRuEmbedHtml(html);
+  assert.equal(parsed.title, "Chiefs v Crusaders");
+  assert.equal(parsed.duration, 6400);
+  assert.deepEqual(parsed.videos.map((v) => v.name), ["full", "hd", "sd"]);
+  assert.equal(parsed.videos[0].url, "https://vd1.okcdn.ru/?id=1&type=5");
+  assert.equal(pickOkRuVideo(parsed.videos).name, "full");
+  assert.equal(pickOkRuVideo(parsed.videos, { preferred: "hd" }).name, "hd");
+  assert.equal(pickOkRuVideo([{ name: "ultra", url: "a" }, { name: "hd", url: "b" }]).name, "hd");
+  assert.equal(parseOkRuEmbedHtml("<html></html>"), null);
+});
+
+test("resolveOkRuStreams sends the shared User-Agent and rejects bad ids", async () => {
+  let seenUa = "";
+  const fetchImpl = async (url, init) => {
+    seenUa = init.headers["User-Agent"];
+    assert.equal(url, "https://ok.ru/videoembed/14613193362132");
+    return new Response(okRuEmbedHtml([{ name: "full", url: "https://vd1.okcdn.ru/x" }]), { status: 200 });
+  };
+  const res = await resolveOkRuStreams("14613193362132", { fetchImpl });
+  assert.equal(res.videos[0].quality, "1080p");
+  assert.match(seenUa, /Mozilla/);
+  assert.equal(await resolveOkRuStreams("../etc", { fetchImpl }), null);
+});
+
+test("findMatchingArchiveEvent prefers real SportsDB events within ±2 days", () => {
+  const bundle = {
+    "2400001": { event: { idEvent: "2400001", strHomeTeam: "Chiefs", strAwayTeam: "Crusaders", dateEvent: "2026-06-13" } },
+    "nzb-rugby-union-chiefs-crusaders-2026-06-12": { event: { idEvent: "nzb-x", strHomeTeam: "Chiefs", strAwayTeam: "Crusaders", dateEvent: "2026-06-12" } },
+    "2300000": { event: { idEvent: "2300000", strHomeTeam: "Chiefs", strAwayTeam: "Crusaders", dateEvent: "2026-03-01" } },
+  };
+  const match = parseRugby24Url("https://rugby24.net/publ/chiefs-v-crusaders-full-match-replay-super-rugby-pacific-semi-final-12-june-2026/1");
+  assert.equal(findMatchingArchiveEvent(bundle, match).idEvent, "2400001");
+  assert.equal(findMatchingArchiveEvent({ a: bundle["2300000"] }, match), null);
+});
+
+test("mergeOkRuStream puts OK.ru first and dedupes by video id", () => {
+  const merged = mergeOkRuStream(
+    [{ title: "nzb", url: "u" }, { kind: "okru", videoId: "1111111" }],
+    { kind: "okru", videoId: "1111111", pageUrl: "p" },
+  );
+  assert.equal(merged.length, 2);
+  assert.equal(merged[0].pageUrl, "p");
+  assert.equal(merged[1].title, "nzb");
+});
+
+function createMockKv(initial = {}) {
+  const map = new Map(Object.entries(initial).map(([k, v]) => [k, JSON.stringify(v)]));
+  return {
+    get: async (key, type) => (map.has(key) ? (type === "json" ? JSON.parse(map.get(key)) : map.get(key)) : null),
+    put: async (key, value) => map.set(key, value),
+    dump: () => Object.fromEntries([...map.entries()].map(([k, v]) => [k, JSON.parse(v)])),
+  };
+}
+
+test("backfillFromRugby24 links SportsDB events, creates stubs, skips known pages and prunes junk", async () => {
+  const kv = createMockKv({
+    "archive:rugby-union": {
+      "2400001": {
+        status: "matched",
+        schemaVersion: 1,
+        event: {
+          idEvent: "2400001", strEvent: "Chiefs vs Crusaders", strLeague: "Super Rugby",
+          strHomeTeam: "Chiefs", strAwayTeam: "Crusaders", dateEvent: "2026-06-12",
+          strThumb: "https://r2.thesportsdb.com/thumb.jpg",
+        },
+        streams: [{ title: "Super.Rugby.Chiefs.v.Crusaders.1080p", url: "https://nzbfinder.ws/getnzb/x.nzb" }],
+      },
+      "nzb-rugby-union-golden-cobra": {
+        status: "matched",
+        schemaVersion: 1,
+        event: { idEvent: "nzb-rugby-union-golden-cobra", strEvent: "The Golden Cobra", dateEvent: "2026-05-01" },
+        streams: [{ title: "Golden Cobra", url: "u" }],
+      },
+      old: { status: "matched", schemaVersion: 1, event: { idEvent: "old", strEvent: "Old", dateEvent: "2025-01-01" } },
+    },
+    "archive:rugby-league": {
+      known: {
+        status: "matched",
+        schemaVersion: 1,
+        event: { idEvent: "known", strEvent: "Penrith Panthers vs Melbourne Storm", strHomeTeam: "Penrith Panthers", strAwayTeam: "Melbourne Storm", dateEvent: "2026-10-04" },
+        streams: [{ kind: "okru", videoId: "9999999", pageUrl: "https://rugby24.net/publ/nrl/penrith-panthers-v-melbourne-storm-full-match-replay-nrl-grand-final-4-october-2026/2-1-0-5002" }],
+      },
+    },
+  });
+  const fetched = [];
+  const fetchText = async (url) => {
+    fetched.push(url);
+    if (url.endsWith("sitemap-publ.xml")) return SITEMAP;
+    if (url.includes("chiefs-v-crusaders")) return `<iframe src="//ok.ru/videoembed/14613193362132"></iframe>`;
+    if (url.includes("bath-v-saracens")) return `<iframe src="//ok.ru/videoembed/14613193362555"></iframe>`;
+    throw new Error(`unexpected ${url}`);
+  };
+
+  const store = new KvBundleStore(kv);
+  const stats = await backfillFromRugby24({ store, fetchText, days: 365, nowMs: NOW });
+  assert.equal(stats.candidates, 3);
+  assert.equal(stats.skippedKnown, 1);
+  assert.equal(stats.stored, 2);
+  assert.equal(stats.linkedSportsDb, 1);
+  assert.equal(stats.stubs, 1);
+  assert.equal(stats.junkRemoved, 1);
+  assert.equal(stats.pruned, 1);
+  assert.ok(!fetched.some((u) => u.includes("penrith")));
+
+  const union = kv.dump()["archive:rugby-union"];
+  const chiefs = union["2400001"];
+  assert.equal(chiefs.event.strThumb, "https://r2.thesportsdb.com/thumb.jpg");
+  assert.equal(chiefs.streams[0].kind, "okru");
+  assert.equal(chiefs.streams[0].videoId, "14613193362132");
+  assert.equal(chiefs.streams[1].title, "Super.Rugby.Chiefs.v.Crusaders.1080p");
+  const stub = union["r24-bath-saracens-2026-11-29"];
+  assert.ok(stub);
+  assert.equal(stub.event.strLeague, "Premiership Rugby");
+  assert.equal(stub.event.dateEvent, "2026-11-29");
+  assert.ok(!union["nzb-rugby-union-golden-cobra"]);
+  assert.ok(!union.old);
+});
+
+test("relinkRugby24Stubs moves OK.ru streams from r24 stubs onto real SportsDB events", async () => {
+  const { relinkRugby24Stubs } = await import("../src/rugby24/backfill.js");
+  const kv = createMockKv({
+    "archive:rugby-union": {
+      "r24-sale-sharks-exeter-chiefs-2026-12-06": {
+        status: "matched",
+        schemaVersion: 1,
+        event: { idEvent: "r24-sale-sharks-exeter-chiefs-2026-12-06", strHomeTeam: "Sale Sharks", strAwayTeam: "Exeter Chiefs", dateEvent: "2026-12-06" },
+        streams: [{ kind: "okru", videoId: "16771191147220", pageUrl: "p1" }],
+      },
+      "2500001": {
+        status: "matched",
+        schemaVersion: 1,
+        event: { idEvent: "2500001", strHomeTeam: "Sale Sharks", strAwayTeam: "Exeter Chiefs", dateEvent: "2026-12-06", strThumb: "https://r2.thesportsdb.com/sale.jpg" },
+        streams: [{ title: "nzb", url: "u" }],
+      },
+      "r24-unmatched-2026-12-06": {
+        status: "matched",
+        schemaVersion: 1,
+        event: { idEvent: "r24-unmatched-2026-12-06", strHomeTeam: "Lions", strAwayTeam: "Bulls", dateEvent: "2026-12-05" },
+        streams: [{ kind: "okru", videoId: "16749771360980", pageUrl: "p2" }],
+      },
+    },
+  });
+  const store = new KvBundleStore(kv);
+  assert.equal(await relinkRugby24Stubs(store, "rugby-union"), 1);
+  await store.flush();
+  const union = kv.dump()["archive:rugby-union"];
+  assert.ok(!union["r24-sale-sharks-exeter-chiefs-2026-12-06"]);
+  assert.equal(union["2500001"].streams[0].videoId, "16771191147220");
+  assert.equal(union["2500001"].streams[1].title, "nzb");
+  assert.equal(union["2500001"].event.strThumb, "https://r2.thesportsdb.com/sale.jpg");
+  assert.ok(union["r24-unmatched-2026-12-06"]);
+});
+
+test("new Rugby24 games link to fresh TheSportsDB events (with thumbnails) from the recent-results pool", async () => {
+  const kv = createMockKv({ "archive:rugby-union": {}, "archive:rugby-league": {} });
+  const calls = [];
+  const sportsDbClient = {
+    hasBudget: () => true,
+    lookupMatchEvent: async () => null,
+    fetchPastLeagueEvents: async (id) => {
+      calls.push(`past:${id}`);
+      if (id !== "4414") return [];
+      return [{
+        idEvent: "2600001", strEvent: "Bath vs Saracens", strSport: "Rugby", strLeague: "English Prem Rugby",
+        strHomeTeam: "Bath Rugby", strAwayTeam: "Saracens", dateEvent: "2026-11-29",
+        strThumb: "https://r2.thesportsdb.com/bath-saracens.jpg",
+      }, {
+        idEvent: "2600002", strEvent: "Unrelated", strSport: "Rugby", strLeague: "English Prem Rugby",
+        strHomeTeam: "Gloucester", strAwayTeam: "Sale Sharks", dateEvent: "2026-11-28",
+      }];
+    },
+    fetchEventsByDay: async (date) => {
+      calls.push(`day:${date}`);
+      return [];
+    },
+  };
+  const fetchText = async (url) => {
+    if (url.endsWith("sitemap-publ.xml")) return SITEMAP;
+    return `<iframe src="//ok.ru/videoembed/1461319336${url.length}"></iframe>`;
+  };
+  const store = new KvBundleStore(kv);
+  const stats = await backfillFromRugby24({ store, fetchText, sportsDbClient, maxSportsDbLookups: 5, days: 30, nowMs: NOW });
+  assert.equal(stats.stored, 1);
+  assert.equal(stats.linkedSportsDb, 1);
+  assert.ok(calls.includes("past:4414"));
+  assert.ok(calls.includes("day:2026-11-29"));
+  const union = kv.dump()["archive:rugby-union"];
+  assert.equal(union["2600001"].event.strThumb, "https://r2.thesportsdb.com/bath-saracens.jpg");
+  assert.equal(union["2600001"].streams[0].kind, "okru");
+  assert.ok(!union["2600002"], "pool events without a stream are not stored");
+});
+
+test("league names are shown consistently for genres", async () => {
+  const { displayLeagueName, genresForArchive } = await import("../src/sportsdb/leagues.js");
+  assert.equal(displayLeagueName({ strLeague: "English Prem Rugby" }, "rugby-union"), "Premiership Rugby");
+  assert.equal(displayLeagueName({ strLeague: "French Top 14" }, "rugby-union"), "Top 14");
+  assert.equal(displayLeagueName({ strLeague: "United Rugby Championship" }, "rugby-union"), "URC");
+  assert.equal(displayLeagueName({ strLeague: "European Rugby Champions Cup" }, "rugby-union"), "Champions Cup");
+  assert.equal(displayLeagueName({ strLeague: "The Rugby Championship" }, "rugby-union"), "The Rugby Championship");
+  assert.equal(displayLeagueName({ strLeague: "Rugby Union", strHomeTeam: "France", strAwayTeam: "South Africa" }, "rugby-union"), "Internationals");
+  assert.equal(displayLeagueName({ strLeague: "Nations Championship" }, "rugby-union"), "Nations Championship");
+  assert.equal(displayLeagueName({ strLeague: "State of Origin" }, "rugby-league"), "State of Origin");
+  assert.equal(displayLeagueName({ strLeague: "UFC" }, "ufc"), "UFC");
+  const genres = genresForArchive("rugby-union", ["Premiership Rugby", "Pro D2"]);
+  assert.ok(genres.includes("Nations Championship") && genres.includes("Internationals") && genres.includes("Pro D2"));
+  assert.deepEqual(genresForArchive("ufc", ["UFC"]), []);
+});
+
+test("Japan Rugby League One is rugby union, and misfiled League One games move out of Rugby League", async () => {
+  const url = "https://rugby24.net/publ/more/kubota-spears-v-saitama-wild-knights-full-match-replay-japan-rugby-league-one-25-april-2026/9-1-0-4800";
+  const jp = parseRugby24Url(url);
+  assert.equal(jp.archiveKey, "rugby-union");
+  assert.equal(jp.league, "Japan Rugby League One");
+  assert.equal(jp.homeTeam, "Kubota Spears");
+  assert.equal(jp.awayTeam, "Saitama Wild Knights");
+  assert.equal(jp.dateEvent, "2026-04-25");
+
+  const { displayLeagueName } = await import("../src/sportsdb/leagues.js");
+  assert.equal(displayLeagueName({ strLeague: "Japan Rugby League One" }, "rugby-union"), "Japan Rugby League One");
+
+  const { refileRugby24Stubs } = await import("../src/rugby24/backfill.js");
+  const stubId = "r24-kubota-spears-saitama-wild-knights-2026-04-25";
+  const kv = createMockKv({
+    "archive:rugby-union": {},
+    "archive:rugby-league": {
+      [stubId]: {
+        status: "matched",
+        schemaVersion: 1,
+        event: { idEvent: stubId, strLeague: "NRL", strHomeTeam: "Kubota Spears", strAwayTeam: "Saitama Wild Knights", dateEvent: "2026-04-25" },
+        streams: [{ kind: "okru", videoId: "12345678", pageUrl: url }],
+      },
+    },
+  });
+  const store = new KvBundleStore(kv);
+  assert.equal(await refileRugby24Stubs(store), 1);
+  await store.flush();
+  const dump = kv.dump();
+  assert.ok(!dump["archive:rugby-league"][stubId]);
+  assert.equal(dump["archive:rugby-union"][stubId].event.strLeague, "Japan Rugby League One");
+  assert.equal(dump["archive:rugby-union"][stubId].streams[0].videoId, "12345678");
+});
+
+test("refreshRecentArtwork upgrades the last 30 days only: stand-ins relinked, late thumbnails filled in", async () => {
+  const { refreshRecentArtwork } = await import("../src/rugby24/backfill.js");
+  const rec = (id, extra, streams) => ({ status: "matched", schemaVersion: 1, event: { idEvent: id, ...extra }, streams });
+  const kv = createMockKv({
+    "archive:rugby-union": {
+      "r24-toulon-bordeaux-begles-2026-12-06": rec("r24-toulon-bordeaux-begles-2026-12-06",
+        { strEvent: "Toulon vs Bordeaux Begles", strLeague: "Top 14", strHomeTeam: "Toulon", strAwayTeam: "Bordeaux Begles", dateEvent: "2026-12-06" },
+        [{ kind: "okru", videoId: "16771252292308", pageUrl: "p1" }]),
+      "2700001": rec("2700001",
+        { strEvent: "Sale Sharks vs Exeter Chiefs", strHomeTeam: "Sale Sharks", strAwayTeam: "Exeter Chiefs", dateEvent: "2026-12-06", strThumb: "" },
+        [{ kind: "okru", videoId: "16771191147220", pageUrl: "p2" }]),
+      "r24-old-2026-09-01": rec("r24-old-2026-09-01",
+        { strEvent: "Old vs Game", strHomeTeam: "Old", strAwayTeam: "Game", dateEvent: "2026-09-01" },
+        [{ kind: "okru", videoId: "11111111", pageUrl: "p3" }]),
+    },
+    "archive:rugby-league": {},
+  });
+  const looked = [];
+  const sportsDbClient = {
+    hasBudget: () => true,
+    lookupMatchEvent: async (m) => {
+      looked.push(m.homeTeam);
+      return m.homeTeam === "Toulon"
+        ? { idEvent: "2700002", strEvent: "RC Toulonnais vs Union Bordeaux Begles", strLeague: "French Top 14", strHomeTeam: "RC Toulonnais", strAwayTeam: "Union Bordeaux Begles", dateEvent: "2026-12-06", strThumb: "https://r2.thesportsdb.com/toulon.jpg" }
+        : null;
+    },
+    lookupEventById: async (id) => (id === "2700001" ? { idEvent: "2700001", strThumb: "https://r2.thesportsdb.com/sale.jpg" } : null),
+  };
+  const store = new KvBundleStore(kv);
+  const res = await refreshRecentArtwork({ store, sportsDbClient, pool: {}, refreshDays: 30, nowMs: NOW, maxLookups: 10 });
+  await store.flush();
+  assert.equal(res.relinked, 1);
+  assert.equal(res.thumbsUpdated, 1);
+  assert.deepEqual(looked, ["Toulon"]);
+  const union = kv.dump()["archive:rugby-union"];
+  assert.ok(!union["r24-toulon-bordeaux-begles-2026-12-06"]);
+  assert.equal(union["2700002"].event.strThumb, "https://r2.thesportsdb.com/toulon.jpg");
+  assert.equal(union["2700002"].streams[0].videoId, "16771252292308");
+  assert.equal(union["2700001"].event.strThumb, "https://r2.thesportsdb.com/sale.jpg");
+  assert.equal(union["2700001"].event.strEvent, "Sale Sharks vs Exeter Chiefs");
+  assert.ok(union["r24-old-2026-09-01"], "older than 30 days is left alone");
+});
