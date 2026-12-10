@@ -129,6 +129,7 @@ export async function backfillFromRugby24({
   fullOnly = true,
   maxPages = Infinity,
   maxSportsDbLookups = 0,
+  flushEvery = 10,
   nowMs = Date.now(),
   log = () => {},
 } = {}) {
@@ -217,6 +218,11 @@ export async function backfillFromRugby24({
     await store.setArchiveEvent(match.archiveKey, "rugby", event, nowIso, streams);
     knownPages.add(match.url);
     stats.stored += 1;
+    // Save progress regularly so an interrupted run keeps what it already found
+    if (flushEvery > 0 && stats.stored % flushEvery === 0) {
+      await store.flush();
+      log(`  ...saved ${stats.stored} matches to KV`);
+    }
     log(`[${match.archiveKey}] ${match.dateEvent} ${match.title} -> ${event.idEvent} (ok.ru ${videoId})`);
   }
 
