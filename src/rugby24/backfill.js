@@ -1,0 +1,241 @@
+import { normalizeKey } from "../sportsdb/aliases.js";
+import { isWithinLast12Months } from "../sportsdb/archive.js";
+import { archiveBundleKey } from "../cache/store.js";
+import { scoreReleaseMatch } from "../torbox/matcher.js";
+import {
+  RUGBY24_SITEMAP_URL,
+  extractOkRuIds,
+  parseRugby24Url,
+  parseSitemapXml,
+} from "./client.js";
+
+export const RUGBY24_ARCHIVE_KEYS = ["rugby-union", "rugby-league"];
+
+// Long-form documentary / kids-TV junk that has leaked into archive bundles from loose Usenet matches.
+const JUNK_EVENT_RE = /\b(?:all heart|golden cobra|fimbles|documentary|dvd)\b/i;
+
+const DAY_MS = 86400000;
+
+function daysBetween(a, b) {
+  const ma = Date.parse(`${a}T00:00:00Z`);
+  const mb = Date.parse(`${b}T00:00:00Z`);
+  if (!Number.isFinite(ma) || !Number.isFinite(mb)) return Infinity;
+  return Math.abs(ma - mb) / DAY_MS;
+}
+
+export function isWithinDays(dateEvent, days, nowMs = Date.now()) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dateEvent || ""))) return false;
+  const ms = Date.parse(`${dateEvent}T00:00:00Z`);
+  return ms >= nowMs - days * DAY_MS && ms <= nowMs + DAY_MS / 2;
+}
+
+/** Filters parsed sitemap entries down to recent, real full-match replays (newest first). */
+export function selectRugby24Matches(sitemapEntries = [], { days = 365, fullOnly = true, nowMs = Date.now() } = {}) {
+  const seen = new Set();
+  const out = [];
+  for (const entry of sitemapEntries) {
+    const parsed = parseRugby24Url(entry.url, { lastmod: entry.lastmod });
+    if (parsed.isJunk) continue;
+    if (!parsed.homeTeam || !parsed.awayTeam) continue;
+    if (fullOnly && !parsed.isFullMatch) continue;
+    if (!isWithinDays(parsed.dateEvent, Math.min(days, 365), nowMs)) continue;
+    if (seen.has(parsed.url)) continue;
+    seen.add(parsed.url);
+    out.push(parsed);
+  }
+  return out.sort((a, b) => b.dateEvent.localeCompare(a.dateEvent));
+}
+
+/** Finds the archive record (SportsDB preferred over stubs) for the same fixture within ±2 days. */
+export function findMatchingArchiveEvent(bundle = {}, match) {
+  const title = `${match.homeTeam} v ${match.awayTeam}`;
+  let best = null;
+  for (const [id, rec] of Object.entries(bundle || {})) {
+    const ev = rec?.event;
+    if (!ev?.strHomeTeam || !ev?.strAwayTeam) continue;
+    const gap = daysBetween(ev.dateEvent, match.dateEvent);
+    if (gap > 2) continue;
+    const score = scoreReleaseMatch(title, ev, "rugby");
+    if (score < 0.72) continue;
+    const isStub = /^(?:nzb|r24)-/.test(id);
+    const weight = score * 10 - gap - (isStub ? 5 : 0);
+    if (!best || weight > best.weight) best = { id, rec, weight };
+  }
+  return best ? { idEvent: best.id, record: best.rec } : null;
+}
+
+export function buildOkRuStreamEntry(match, videoId) {
+  return {
+    kind: "okru",
+    videoId: String(videoId),
+    title: `${match.title} • ${match.competition}${match.round ? ` ${match.round}` : ""} • ${match.dateEvent}`,
+    sourceName: "Rugby24 (OK.ru)",
+    pageUrl: match.url,
+    replayType: "full",
+    quality: "1080p",
+    fps: "",
+    broadcaster: "",
+  };
+}
+
+function buildStubEvent(match) {
+  const idEvent = `r24-${normalizeKey(`${match.homeTeam} ${match.awayTeam} ${match.dateEvent}`).replace(/\s+/g, "-")}`.slice(0, 96);
+  return {
+    idEvent,
+    strEvent: match.title,
+    strSport: "Rugby",
+    strLeague: match.league,
+    idLeague: "",
+    strSeason: match.dateEvent.slice(0, 4),
+    intRound: "",
+    dateEvent: match.dateEvent,
+    strTime: "",
+    strVenue: "",
+    strCountry: "",
+    strHomeTeam: match.homeTeam,
+    strAwayTeam: match.awayTeam,
+    idHomeTeam: "",
+    idAwayTeam: "",
+    strThumb: "",
+    strBanner: "",
+    strLeagueBadge: "",
+    strHomeTeamBadge: "",
+    strAwayTeamBadge: "",
+    strVideo: "",
+    strDescriptionEN: "",
+  };
+}
+
+/** OK.ru first (instant), then everything else in its existing order. */
+export function mergeOkRuStream(existing = [], entry) {
+  const others = (Array.isArray(existing) ? existing : []).filter(
+    (s) => !(s?.kind === "okru" && (s.videoId === entry.videoId || s.pageUrl === entry.pageUrl)),
+  );
+  const okru = others.filter((s) => s?.kind === "okru");
+  const rest = others.filter((s) => s?.kind !== "okru");
+  return [entry, ...okru, ...rest].slice(0, 10);
+}
+
+/**
+ * Discovers Rugby24.net replays via sitemap, extracts OK.ru embed ids, links each match to the
+ * TheSportsDB event already in `archive:rugby-union` / `archive:rugby-league` (or looks it up),
+ * and merges `{ kind: "okru" }` streams into KV. Also prunes junk and >365d entries.
+ */
+export async function backfillFromRugby24({
+  store,
+  fetchText,
+  sportsDbClient = null,
+  days = 365,
+  fullOnly = true,
+  maxPages = Infinity,
+  maxSportsDbLookups = 0,
+  nowMs = Date.now(),
+  log = () => {},
+} = {}) {
+  const sitemapXml = await fetchText(RUGBY24_SITEMAP_URL);
+  const entries = parseSitemapXml(sitemapXml);
+  const matches = selectRugby24Matches(entries, { days, fullOnly, nowMs });
+
+  const bundles = {};
+  const knownPages = new Set();
+  for (const key of RUGBY24_ARCHIVE_KEYS) {
+    bundles[key] = await store.getArchiveBundle(key);
+    for (const rec of Object.values(bundles[key] || {})) {
+      for (const s of rec?.streams || []) {
+        if (s?.kind === "okru" && s.pageUrl) knownPages.add(s.pageUrl);
+      }
+    }
+  }
+
+  const stats = {
+    sitemapEntries: entries.length,
+    candidates: matches.length,
+    skippedKnown: 0,
+    pagesFetched: 0,
+    noEmbed: 0,
+    linkedSportsDb: 0,
+    sportsDbLookups: 0,
+    stubs: 0,
+    stored: 0,
+    junkRemoved: 0,
+    pruned: 0,
+  };
+  const nowIso = new Date(nowMs).toISOString();
+
+  for (const match of matches) {
+    if (knownPages.has(match.url)) {
+      stats.skippedKnown += 1;
+      continue;
+    }
+    if (stats.pagesFetched >= maxPages) break;
+
+    let html = "";
+    try {
+      html = await fetchText(match.url);
+    } catch (error) {
+      log(`page fetch failed ${match.url}: ${error.message}`);
+      continue;
+    } finally {
+      stats.pagesFetched += 1;
+    }
+    const [videoId] = extractOkRuIds(html);
+    if (!videoId) {
+      stats.noEmbed += 1;
+      continue;
+    }
+
+    const bundle = bundles[match.archiveKey];
+    let found = findMatchingArchiveEvent(bundle, match);
+    let event = found?.record?.event || null;
+    let prevStreams = found?.record?.streams || [];
+
+    if (!event && sportsDbClient && stats.sportsDbLookups < maxSportsDbLookups && sportsDbClient.hasBudget(1)) {
+      stats.sportsDbLookups += 1;
+      const looked = await sportsDbClient.lookupMatchEvent({
+        sportKey: "rugby",
+        cleanTitle: match.title,
+        homeTeam: match.homeTeam,
+        awayTeam: match.awayTeam,
+        isMmaEvent: false,
+        isRugbyLeague: match.archiveKey === "rugby-league",
+        date: match.dateEvent,
+      });
+      if (looked?.idEvent) {
+        event = looked;
+        prevStreams = bundle[looked.idEvent]?.streams || [];
+      }
+    }
+
+    if (event && !/^(?:nzb|r24)-/.test(event.idEvent)) stats.linkedSportsDb += 1;
+    if (!event) {
+      event = buildStubEvent(match);
+      prevStreams = bundle[event.idEvent]?.streams || [];
+      stats.stubs += 1;
+    }
+
+    const streams = mergeOkRuStream(prevStreams, buildOkRuStreamEntry(match, videoId));
+    await store.setArchiveEvent(match.archiveKey, "rugby", event, nowIso, streams);
+    knownPages.add(match.url);
+    stats.stored += 1;
+    log(`[${match.archiveKey}] ${match.dateEvent} ${match.title} -> ${event.idEvent} (ok.ru ${videoId})`);
+  }
+
+  // Clean documentary/DVD junk and enforce the rolling 365-day window.
+  for (const key of RUGBY24_ARCHIVE_KEYS) {
+    const bundle = await store.getArchiveBundle(key);
+    for (const [id, rec] of Object.entries(bundle)) {
+      const name = `${rec?.event?.strEvent || ""} ${(rec?.streams || []).map((s) => s?.title || "").join(" ")}`;
+      const junk = JUNK_EVENT_RE.test(name);
+      const expired = !isWithinLast12Months(rec?.event?.dateEvent, nowMs);
+      if (junk || expired) {
+        delete bundle[id];
+        store.recordDelete(archiveBundleKey(key), id);
+        if (junk) stats.junkRemoved += 1;
+        else stats.pruned += 1;
+      }
+    }
+  }
+
+  stats.kvWrites = await store.flush();
+  return stats;
+}

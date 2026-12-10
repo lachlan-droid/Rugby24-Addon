@@ -25,7 +25,7 @@ import {
 import { normalizeDownloadKind, pickBestVideoFile } from "../torbox/client.js";
 
 export const ADDON_ID = "com.sportsdb.replay.companion";
-export const ADDON_VERSION = "2.0.0";
+export const ADDON_VERSION = "2.2.0";
 export const PAGE_SIZE = 50;
 
 const RUGBY_GENRES = [

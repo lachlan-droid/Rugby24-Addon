@@ -11,7 +11,7 @@ import {
 
 test("manifest scopes stream strictly to sportsdb:/torbox: and includes 12m archive catalogs", () => {
   const manifest = buildManifest({ torboxEnabled: true });
-  assert.equal(manifest.version, "2.0.0");
+  assert.equal(manifest.version, "2.2.0");
   const streamRes = manifest.resources.find((r) => r.name === "stream");
   assert.deepEqual(streamRes.idPrefixes, ["sportsdb:", "torbox:"]);
   assert.equal(streamRes.idPrefixes.includes("sports-replay:"), false);

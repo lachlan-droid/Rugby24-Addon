@@ -165,7 +165,8 @@ function replayTypeLabel(replayType) {
 
 function rankWeight(item) {
   let score = 0;
-  if (item.sourceTier === "library") score += 1000;
+  if (item.kind === "okru") score += 1100; // instant 1080p MP4 via /play/okru range proxy
+  else if (item.sourceTier === "library") score += 1000;
   else if (item.cached) score += 600;
   else if (item.kind === "usenet") score += 450;
   else score += 200;
@@ -191,6 +192,7 @@ export function buildStreamsForEvent({
   searchResults = [],
   origin = "",
   basePath = "",
+  maxStreams = 15,
 } = {}) {
   const cleanOrigin = String(origin || "").replace(/\/+$/, "");
   const cleanBase = String(basePath || "").replace(/\/+$/, "");
@@ -231,6 +233,34 @@ export function buildStreamsForEvent({
   // 2. Pre-indexed NZBFinder Usenet streams stored in KV (instant load, zero key exposure!)
   if (archiveKey && event?.idEvent && Array.isArray(indexedStreams)) {
     indexedStreams.forEach((entry, idx) => {
+      // 2a. Rugby24.net -> OK.ru direct MP4 (instant start, range-seekable through the Worker)
+      if (entry?.kind === "okru" && /^\d{6,}$/.test(String(entry.videoId || ""))) {
+        const meta = {
+          replayType: entry.replayType || "full",
+          quality: entry.quality || "1080p",
+          fps: entry.fps || "",
+          broadcaster: entry.broadcaster || "",
+        };
+        candidates.push({
+          sourceTier: "indexed",
+          kind: "okru",
+          cached: true,
+          seeders: 0,
+          meta,
+          stream: {
+            name: `⚡ Instant HD\n${meta.quality}`,
+            description: [
+              `${replayTypeLabel(meta.replayType)} • ${entry.sourceName || "Rugby24 (OK.ru)"}`,
+              entry.title || event.strEvent || "",
+            ].filter(Boolean).join("\n"),
+            url: `${cleanOrigin}${cleanBase}/play/okru/${encodeURIComponent(String(entry.videoId))}`,
+            behaviorHints: {
+              bingeGroup: `okru-${sportKey}`,
+            },
+          },
+        });
+        return;
+      }
       if (!entry?.url || !entry?.title) return;
       const meta = {
         replayType: entry.replayType || classifyRelease(entry.title).replayType,
@@ -303,7 +333,7 @@ export function buildStreamsForEvent({
 
   const ranked = candidates
     .sort((a, b) => rankWeight(b) - rankWeight(a))
-    .slice(0, 15)
+    .slice(0, Math.max(Number(maxStreams) || 1, 1))
     .map((c) => c.stream);
 
   // 3. Official YouTube Highlights from TheSportsDB (when available)

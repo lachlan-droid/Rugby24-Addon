@@ -5,7 +5,15 @@ A free-tier **Cloudflare Worker** addon for **Nuvio TV** that combines:
 - **TorBox Integration** (`api.torbox.app` + `search-api.torbox.app`) for **My TorBox Sports Library** and on-demand replay streaming (works on **TorBox Standard** via torrents + auto-enables **Usenet** on **TorBox Pro** for deep 3–12 month replay retention)
 - **Sports Replay Companion Enrichment** for `<30-day` Sports Replay catalogs and team series (streams on `sports-replay:*` and `team.*` remain untouched on Sports Replay)
 
-## Catalogs Included (v2.0.0)
+## Instant Rugby Streams via Rugby24.net + OK.ru (v2.2.0)
+
+Rugby Union and Rugby League / NRL matches play instantly from **Rugby24.net** replays hosted on **OK.ru**. You don't wait for a TorBox Usenet download:
+
+1. `scripts/backfill-rugby24.mjs` reads `rugby24.net/sitemap-publ.xml`. It keeps full-match replays from the last N days, extracts each page's `ok.ru/videoembed/<id>` and links it to the TheSportsDB event already in KV (±2 days, both teams). That keeps the 16:9 `strThumb`, the league crest and the real `dateEvent`. Matches with no SportsDB event get an `r24-*` entry with a generated poster.
+2. `/stream/movie/sportsdb:<id>.json` returns **1 best link** per match. An OK.ru entry always wins, and TorBox is skipped entirely for those matches. If TheSportsDB has official YouTube highlights, that entry is added too.
+3. `GET|HEAD /play/okru/<videoId>` resolves the signed `okcdn.ru` MP4 (1080p `full` preferred, `?q=hd` to force 720p) and caches it for 10 minutes. It forwards the player's `Range` header with the same User-Agent and streams the `206 Partial Content` body straight through. If a signature is stale (403/410), it re-resolves once.
+
+## Catalogs Included (v2.2.0)
 
 - **12-Month Archive Rows (TheSportsDB + TorBox):**
   - `Rugby Union (12m)` — Premiership Rugby, Top 14, URC, Champions Cup, Super Rugby, Six Nations, The Rugby Championship, Rugby World Cup
@@ -83,12 +91,16 @@ npm run backfill -- all --days=365
 # Fast incremental sync (adds only new matches from the last 7 days and prunes >365 days)
 npm run backfill -- all --days=7
 
+# Rugby24.net -> OK.ru instant streams for Rugby Union + NRL (12-month backfill, then incremental)
+npm run backfill:rugby24 -- --days=365
+npm run backfill:rugby24 -- --days=7 --enrich=10   # --max-pages=N, --include-highlights, --delay-ms=400
+
 # Sync TheSportsDB schedules & recent Sports Replay cache into Cloudflare KV
 npm run sync:kv -- all
 ```
 
 ### Automated Ongoing Sync (GitHub Actions)
-[`.github/workflows/sync-nzbfinder.yml`](.github/workflows/sync-nzbfinder.yml) runs every 6 hours to ingest newly aired matches from NZBFinder and prune anything older than 365 days. To enable it on GitHub, add these repository secrets under **Settings → Secrets and variables → Actions**:
+[`.github/workflows/sync-nzbfinder.yml`](.github/workflows/sync-nzbfinder.yml) runs every 6 hours to ingest newly aired matches from NZBFinder and Rugby24.net (OK.ru), and prune anything older than 365 days. To enable it on GitHub, add these repository secrets under **Settings → Secrets and variables → Actions**:
 - `CLOUDFLARE_API_TOKEN`
 - `CLOUDFLARE_ACCOUNT_ID`
 - `NEWZNAB_API_KEY`

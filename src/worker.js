@@ -24,6 +24,7 @@ import {
   scoreReleaseMatch,
 } from "./torbox/matcher.js";
 import {
+  ADDON_VERSION,
   buildArchiveMatchMeta,
   buildManifest,
   buildMatchMeta,
@@ -35,6 +36,7 @@ import {
   resolveCatalogRoute,
   sportKeyFromTeamSeriesId,
 } from "./stremio/mapper.js";
+import { OKRU_USER_AGENT, pickOkRuVideo, resolveOkRuStreams } from "./rugby24/client.js";
 import {
   findTeamInBundle,
   runScheduledSync,
@@ -43,7 +45,7 @@ import {
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type",
+  "Access-Control-Allow-Headers": "Content-Type, Range",
 };
 
 function jsonResponse(body, { status = 200, cacheControl = "no-store" } = {}) {
@@ -168,8 +170,11 @@ async function handleCatalogRequest({ type, catalogId, extras, env, origin, base
         ...buildArchiveMatchMeta(rec.event, route.archiveKey, { origin, basePath }),
       }))
       .sort((a, b) => {
+        // Strict newest-first by resolved match date; playable entries win ties only
+        const byDate = String(b.meta.releaseInfo || "").localeCompare(String(a.meta.releaseInfo || ""));
+        if (byDate !== 0) return byDate;
         if (a.hasStreams !== b.hasStreams) return a.hasStreams ? -1 : 1;
-        return String(b.meta.releaseInfo || "").localeCompare(String(a.meta.releaseInfo || ""));
+        return 0;
       });
 
     const metas = filterAndPaginateMetas(entries, extras);
@@ -481,9 +486,12 @@ async function handleStreamRequest({ type, itemId, env, origin, basePath, deps }
     const queries = buildSearchQueries(found.event, sportKey);
     const indexedStreams = Array.isArray(found.streams) ? found.streams : [];
 
+    const hasInstantOkRu = indexedStreams.some((s) => s?.kind === "okru" && s.videoId);
+
     let myDownloads = [];
     let searchResults = [];
-    if (torboxClient.isConfigured && queries.length) {
+    // Rugby24 / OK.ru instant streams win outright: skip TorBox round-trips entirely for a fast response
+    if (!hasInstantOkRu && torboxClient.isConfigured && queries.length) {
       if (indexedStreams.length > 0) {
         // Pre-indexed NZBFinder streams are already in KV; only check user's personal TorBox library for instant-play
         myDownloads = await torboxClient.searchMyDownloads(queries[0], { limit: 20 });
@@ -508,6 +516,7 @@ async function handleStreamRequest({ type, itemId, env, origin, basePath, deps }
       searchResults,
       origin,
       basePath,
+      maxStreams: 1,
     });
     return jsonResponse({ streams }, { cacheControl: "public, max-age=180" });
   }
@@ -542,6 +551,11 @@ async function handlePlayRequest({ request, mode, kind, idOrToken, fileId, archi
     const rec = bundle?.[idOrToken];
     const idx = Number(streamIndex);
     const entry = Number.isInteger(idx) && idx >= 0 ? rec?.streams?.[idx] : null;
+    if (entry?.kind === "okru" && entry.videoId) {
+      const target = new URL(request.url);
+      target.pathname = target.pathname.replace(/\/play\/archive\/.*$/, `/play/okru/${encodeURIComponent(entry.videoId)}`);
+      return new Response(null, { status: 302, headers: { Location: target.href, "Cache-Control": "no-store", ...CORS_HEADERS } });
+    }
     if (!entry?.url) {
       return jsonResponse({ error: "Archived stream entry not found." }, { status: 404 });
     }
@@ -592,6 +606,134 @@ async function handlePlayRequest({ request, mode, kind, idOrToken, fileId, archi
   }
 
   return textResponse("Not found", { status: 404 });
+}
+
+const OKRU_RESOLVE_TTL_SECONDS = 600;
+const okruMemoryCache = new Map(); // videoId -> { expiresAt, data } (per-isolate fast path)
+
+function okruCacheKey(videoId) {
+  return new Request(`https://okru-resolve.internal/v1/${encodeURIComponent(videoId)}`);
+}
+
+async function getOkRuSource(videoId, { fetchImpl, cacheStorage, fresh = false, nowMs = Date.now() }) {
+  if (!fresh) {
+    const mem = okruMemoryCache.get(videoId);
+    if (mem && mem.expiresAt > nowMs) return mem.data;
+    if (cacheStorage) {
+      try {
+        const hit = await cacheStorage.match(okruCacheKey(videoId));
+        if (hit) {
+          const data = await hit.json();
+          okruMemoryCache.set(videoId, { expiresAt: nowMs + OKRU_RESOLVE_TTL_SECONDS * 1000, data });
+          return data;
+        }
+      } catch {
+        // Ignore edge cache read failures
+      }
+    }
+  }
+
+  const resolved = await resolveOkRuStreams(videoId, { fetchImpl, userAgent: OKRU_USER_AGENT });
+  if (!resolved) return null;
+  const data = { videos: resolved.videos, title: resolved.title, duration: resolved.duration };
+  okruMemoryCache.set(videoId, { expiresAt: nowMs + OKRU_RESOLVE_TTL_SECONDS * 1000, data });
+  if (cacheStorage) {
+    try {
+      await cacheStorage.put(
+        okruCacheKey(videoId),
+        new Response(JSON.stringify(data), {
+          headers: { "Content-Type": "application/json", "Cache-Control": `public, max-age=${OKRU_RESOLVE_TTL_SECONDS}` },
+        }),
+      );
+    } catch {
+      // Ignore edge cache write failures
+    }
+  }
+  return data;
+}
+
+async function invalidateOkRuSource(videoId, cacheStorage) {
+  okruMemoryCache.delete(videoId);
+  if (cacheStorage) {
+    try {
+      await cacheStorage.delete(okruCacheKey(videoId));
+    } catch {
+      // Ignore
+    }
+  }
+}
+
+async function fetchOkRuUpstream(videoUrl, { method, range, fetchImpl }) {
+  const headers = {
+    "User-Agent": OKRU_USER_AGENT,
+    Referer: "https://ok.ru/",
+    Origin: "https://ok.ru",
+    Accept: "*/*",
+  };
+  if (range) headers.Range = range;
+  let res = await fetchImpl(videoUrl, { method, headers, redirect: "follow" });
+  if (method === "HEAD" && res.status === 405) {
+    res = await fetchImpl(videoUrl, { method: "GET", headers: { ...headers, Range: range || "bytes=0-0" }, redirect: "follow" });
+  }
+  return res;
+}
+
+/**
+ * GET/HEAD /play/okru/:videoId — streams the signed okcdn.ru MP4 through the Worker.
+ * okcdn binds signed URLs to the resolving IP + User-Agent, so the Worker both resolves and fetches,
+ * forwarding the player's Range header and piping the 206 body straight through (no buffering).
+ */
+async function handleOkRuPlayRequest({ request, videoId, deps }) {
+  const fetchImpl = deps.fetchImpl || fetch;
+  const cacheStorage = deps.cacheStorage === undefined
+    ? (typeof caches !== "undefined" ? caches.default : null)
+    : deps.cacheStorage;
+  const preferred = new URL(request.url).searchParams.get("q") || "";
+  const range = request.headers.get("Range") || "";
+  const method = request.method === "HEAD" ? "HEAD" : "GET";
+
+  let source = await getOkRuSource(videoId, { fetchImpl, cacheStorage });
+  let video = pickOkRuVideo(source?.videos, { preferred });
+  if (!video) {
+    return jsonResponse({ error: "OK.ru video unavailable." }, { status: 502 });
+  }
+
+  let upstream = await fetchOkRuUpstream(video.url, { method, range, fetchImpl });
+  if ([401, 403, 404, 410].includes(upstream.status)) {
+    // Signed URL expired or bound to a different egress IP: re-resolve once
+    await invalidateOkRuSource(videoId, cacheStorage);
+    source = await getOkRuSource(videoId, { fetchImpl, cacheStorage, fresh: true });
+    video = pickOkRuVideo(source?.videos, { preferred });
+    if (!video) return jsonResponse({ error: "OK.ru video unavailable." }, { status: 502 });
+    upstream = await fetchOkRuUpstream(video.url, { method, range, fetchImpl });
+  }
+
+  if (upstream.status === 416) {
+    return new Response(null, {
+      status: 416,
+      headers: { "Content-Range": upstream.headers.get("Content-Range") || "", ...CORS_HEADERS },
+    });
+  }
+  if (!upstream.ok) {
+    return jsonResponse({ error: `OK.ru CDN returned HTTP ${upstream.status}` }, { status: 502 });
+  }
+
+  const headers = new Headers({
+    "Content-Type": (upstream.headers.get("Content-Type") || "").includes("video") ? upstream.headers.get("Content-Type") : "video/mp4",
+    "Accept-Ranges": "bytes",
+    "Cache-Control": "no-store",
+    "Access-Control-Expose-Headers": "Content-Length, Content-Range, Accept-Ranges",
+    ...CORS_HEADERS,
+  });
+  for (const h of ["Content-Length", "Content-Range", "Last-Modified", "ETag"]) {
+    const v = upstream.headers.get(h);
+    if (v) headers.set(h, v);
+  }
+  if (method === "HEAD" && upstream.body) {
+    // HEAD fell back to a 1-byte GET; drop the body
+    upstream.body.cancel?.().catch?.(() => {});
+  }
+  return new Response(method === "HEAD" ? null : upstream.body, { status: upstream.status, headers });
 }
 
 async function handlePosterRequest({ request, sportKey, itemId, isArchive = false, env, deps }) {
@@ -686,7 +828,7 @@ async function handleHealthRequest(env, deps = {}) {
 
   const summary = {
     ok: true,
-    version: "2.0.0",
+    version: ADDON_VERSION,
     configured: {
       sportsReplay: Boolean(env.SPORTS_REPLAY_MANIFEST),
       torbox: torboxClient.isConfigured,
@@ -807,6 +949,12 @@ export async function handleFetch(request, env, ctx, deps = {}) {
         basePath,
         deps,
       });
+    }
+
+    // /play/okru/:videoId (Rugby24 -> OK.ru 206 Range proxy)
+    const playOkRuMatch = path.match(/^\/play\/okru\/(\d{6,})$/);
+    if (playOkRuMatch) {
+      return await handleOkRuPlayRequest({ request, videoId: playOkRuMatch[1], deps });
     }
 
     // /play/library/:kind/:id/:fileId
