@@ -624,3 +624,48 @@ test("Rugby24 OK.ru streams emit 1 instant /play/okru link and proxy 206 Range r
   const bad = await handleFetch(new Request("https://addon.workers.dev/tok/play/okru/abc"), env, {}, deps);
   assert.equal(bad.status, 404);
 });
+
+test("guest links only expose rugby rows with instant OK.ru streams, never TorBox or admin pages", async () => {
+  const kv = createMockKv();
+  await kv.put("archive:rugby-union", JSON.stringify({
+    "2400001": {
+      status: "matched", schemaVersion: 1,
+      event: { idEvent: "2400001", strEvent: "Chiefs vs Crusaders", strLeague: "Super Rugby", dateEvent: "2026-06-12", strHomeTeam: "Chiefs", strAwayTeam: "Crusaders" },
+      streams: [
+        { kind: "okru", videoId: "14613193362132", title: "Chiefs vs Crusaders", replayType: "full", quality: "1080p" },
+        { title: "Super.Rugby.Chiefs.v.Crusaders.1080p", url: "https://nzbfinder.ws/getnzb/abc.nzb" },
+      ],
+    },
+    "2400002": {
+      status: "matched", schemaVersion: 1,
+      event: { idEvent: "2400002", strEvent: "Blues vs Brumbies", strLeague: "Super Rugby", dateEvent: "2026-06-20" },
+      streams: [{ title: "Super.Rugby.Blues.v.Brumbies.1080p", url: "https://nzbfinder.ws/getnzb/def.nzb" }],
+    },
+  }));
+  const env = { ADDON_TOKEN: "owner", GUEST_TOKENS: "mate1, mate2", TORBOX_API_KEY: "tb-secret", SPORTSDB_CACHE: kv };
+  const deps = {
+    cacheStorage: null,
+    fetchImpl: async (url) => {
+      throw new Error(`no external calls expected for guests: ${url}`);
+    },
+  };
+  const get = (p) => handleFetch(new Request(`https://addon.workers.dev${p}`), env, {}, deps);
+
+  const manifest = await (await get("/mate2/manifest.json")).json();
+  assert.deepEqual(manifest.catalogs.map((c) => c.id), ["archive-rugby-union", "archive-rugby-league"]);
+  assert.equal(manifest.name, "Rugby Replays (Instant)");
+  assert.doesNotMatch(JSON.stringify(manifest), /torbox/i);
+
+  const cat = await (await get("/mate1/catalog/movie/archive-rugby-union.json")).json();
+  assert.deepEqual(cat.metas.map((m) => m.id), ["sportsdb:2400001"]);
+
+  const { streams } = await (await get("/mate1/stream/movie/sportsdb%3A2400001.json")).json();
+  assert.equal(streams.length, 1);
+  assert.equal(streams[0].url, "https://addon.workers.dev/mate1/play/okru/14613193362132");
+
+  for (const p of ["/mate1/health", "/mate1/sync", "/mate1/catalog/movie/archive-ufc.json", "/mate1/play/archive/rugby-union/2400002/0", "/mate1/stream/movie/torbox%3Ausenet%3A1.json"]) {
+    assert.equal((await get(p)).status, 404, p);
+  }
+  assert.equal((await get("/stranger/manifest.json")).status, 404);
+  assert.equal((await get("/owner/health")).status, 200);
+});

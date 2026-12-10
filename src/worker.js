@@ -144,7 +144,7 @@ function matchDownloadToEvent(downloadName, allArchiveEvents) {
   return best;
 }
 
-async function handleCatalogRequest({ type, catalogId, extras, env, origin, basePath, deps }) {
+async function handleCatalogRequest({ type, catalogId, extras, env, origin, basePath, deps, guest = false }) {
   const route = resolveCatalogRoute(type, catalogId);
   if (!route) return jsonResponse({ metas: [] }, { status: 404 });
 
@@ -157,7 +157,10 @@ async function handleCatalogRequest({ type, catalogId, extras, env, origin, base
   // 1. 12-Month Archive Catalogs (`archive-rugby-union`, `archive-rugby-league`, `archive-ufc`, `archive-nba`, `archive-nfl`, `archive-cricket`)
   if (route.kind === "archive") {
     const bundle = await store.getArchiveBundle(route.archiveKey);
-    const records = Object.values(bundle || {}).filter((rec) => rec?.event);
+    const records = Object.values(bundle || {})
+      .filter((rec) => rec?.event)
+      // Guests only see games they can play instantly
+      .filter((rec) => !guest || (rec.streams || []).some((s) => s?.kind === "okru"));
     const hasAnyPlayable = records.some((rec) => Array.isArray(rec.streams) && rec.streams.length > 0);
     // When playable Usenet matches are indexed for this sport, prioritize them and omit unplayable stubs
     const visible = hasAnyPlayable
@@ -375,7 +378,7 @@ async function handleMetaRequest({ type, itemId, env, ctx, origin, basePath, dep
   return jsonResponse({ meta: null }, { status: 404 });
 }
 
-async function handleStreamRequest({ type, itemId, env, origin, basePath, deps }) {
+async function handleStreamRequest({ type, itemId, env, origin, basePath, deps, guest = false }) {
   if (type !== "movie") return jsonResponse({ streams: [] });
   const { sportsDbClient, torboxClient, store } = createClients(env, { ...deps, maxSubrequests: 4 });
 
@@ -422,14 +425,16 @@ async function handleStreamRequest({ type, itemId, env, origin, basePath, deps }
 
     const sportKey = ARCHIVE_SPORTS[found.archiveKey]?.sportKey || "rugby";
     const queries = buildSearchQueries(found.event, sportKey);
-    const indexedStreams = Array.isArray(found.streams) ? found.streams : [];
+    const allIndexed = Array.isArray(found.streams) ? found.streams : [];
+    // Guests only ever get instant OK.ru streams (no TorBox / Usenet on the owner's account)
+    const indexedStreams = guest ? allIndexed.filter((s) => s?.kind === "okru") : allIndexed;
 
     const hasInstantOkRu = indexedStreams.some((s) => s?.kind === "okru" && s.videoId);
 
     let myDownloads = [];
     let searchResults = [];
     // Rugby24 / OK.ru instant streams win outright: skip TorBox round-trips entirely for a fast response
-    if (!hasInstantOkRu && torboxClient.isConfigured && queries.length) {
+    if (!guest && !hasInstantOkRu && torboxClient.isConfigured && queries.length) {
       if (indexedStreams.length > 0) {
         // Pre-indexed NZBFinder streams are already in KV; only check user's personal TorBox library for instant-play
         myDownloads = await torboxClient.searchMyDownloads(queries[0], { limit: 20 });
@@ -760,7 +765,7 @@ async function handlePosterRequest({ request, sportKey, itemId, isArchive = fals
   return response;
 }
 
-async function handleManifestRequest(env, deps = {}) {
+async function handleManifestRequest(env, deps = {}, { guest = false } = {}) {
   // Genre pickers list every league actually present in each archive row
   const { store } = createClients(env, deps);
   const leaguesByArchive = {};
@@ -773,7 +778,7 @@ async function handleManifestRequest(env, deps = {}) {
         .filter(Boolean),
     )];
   }
-  return jsonResponse(buildManifest({ leaguesByArchive }), { cacheControl: "public, max-age=3600" });
+  return jsonResponse(buildManifest({ leaguesByArchive, guest }), { cacheControl: "public, max-age=3600" });
 }
 
 async function handleHealthRequest(env, deps = {}) {
@@ -822,6 +827,18 @@ async function handleHealthRequest(env, deps = {}) {
   return jsonResponse(summary, { cacheControl: "no-store" });
 }
 
+export const GUEST_CATALOG_IDS = ["archive-rugby-union", "archive-rugby-league"];
+
+function isGuestAllowedPath(path) {
+  if (path === "/" || path === "/manifest.json") return true;
+  const catalog = path.match(/^\/catalog\/movie\/([^/]+?)(?:\/[^/]+)?\.json$/);
+  if (catalog) return GUEST_CATALOG_IDS.includes(decodeURIComponent(catalog[1]));
+  if (/^\/(?:meta|stream)\/movie\/sportsdb(?::|%3A)/i.test(path)) return true;
+  if (/^\/play\/okru\/\d{6,}$/.test(path)) return true;
+  if (/^\/poster\/archive\/rugby-(?:union|league)\//.test(path)) return true;
+  return false;
+}
+
 export async function handleFetch(request, env, ctx, deps = {}) {
   if (request.method === "OPTIONS") {
     return new Response(null, { status: 204, headers: CORS_HEADERS });
@@ -831,15 +848,30 @@ export async function handleFetch(request, env, ctx, deps = {}) {
   }
 
   const url = new URL(request.url);
-  const stripped = stripTokenPrefix(url.pathname, env.ADDON_TOKEN);
+  let stripped = stripTokenPrefix(url.pathname, env.ADDON_TOKEN);
+  let guest = false;
+  if (!stripped) {
+    // Guest links (GUEST_TOKENS, comma-separated): rugby rows + instant OK.ru streams only, never TorBox
+    for (const token of String(env.GUEST_TOKENS || "").split(",").map((t) => t.trim()).filter(Boolean)) {
+      stripped = stripTokenPrefix(url.pathname, token);
+      if (stripped) {
+        guest = true;
+        break;
+      }
+    }
+  }
   if (!stripped) return textResponse("Not found", { status: 404 });
 
   const { basePath, path } = stripped;
   const origin = url.origin;
 
+  if (guest && !isGuestAllowedPath(path)) {
+    return textResponse("Not found", { status: 404 });
+  }
+
   try {
     if (path === "/" || path === "/manifest.json") {
-      return await handleManifestRequest(env, deps);
+      return await handleManifestRequest(env, deps, { guest });
     }
 
     if (path === "/health") {
@@ -865,6 +897,7 @@ export async function handleFetch(request, env, ctx, deps = {}) {
     const catalogMatch = path.match(/^\/catalog\/(movie|series)\/([^/]+?)(?:\/([^/]+))?\.json$/);
     if (catalogMatch) {
       return await handleCatalogRequest({
+        guest,
         type: catalogMatch[1],
         catalogId: decodeURIComponent(catalogMatch[2]),
         extras: parseExtraSegment(catalogMatch[3] ? decodeURIComponent(catalogMatch[3]) : ""),
@@ -893,6 +926,7 @@ export async function handleFetch(request, env, ctx, deps = {}) {
     const streamMatch = path.match(/^\/stream\/(movie|series)\/(.+)\.json$/);
     if (streamMatch) {
       return await handleStreamRequest({
+        guest,
         type: streamMatch[1],
         itemId: decodeURIComponent(streamMatch[2]),
         env,

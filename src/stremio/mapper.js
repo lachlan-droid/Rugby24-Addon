@@ -45,7 +45,7 @@ const RUGBY_GENRES = [
 ];
 
 
-export function buildManifest({ version = ADDON_VERSION, leaguesByArchive = {} } = {}) {
+export function buildManifest({ version = ADDON_VERSION, leaguesByArchive = {}, guest = false } = {}) {
   const standardExtras = [
     { name: "search", isRequired: false },
     { name: "skip", isRequired: false },
@@ -97,6 +97,24 @@ export function buildManifest({ version = ADDON_VERSION, leaguesByArchive = {} }
       extra: standardExtras,
     },
   ];
+
+  if (guest) {
+    // Shareable guest install: just the rugby rows with instant streams
+    return {
+      id: `${ADDON_ID}.guest`,
+      version,
+      name: "Rugby Replays (Instant)",
+      description: "12-month Rugby Union & Rugby League replays with TheSportsDB artwork and instant HD streams.",
+      resources: [
+        { name: "catalog", types: ["movie"] },
+        { name: "meta", types: ["movie"], idPrefixes: ["sportsdb:"] },
+        { name: "stream", types: ["movie"], idPrefixes: ["sportsdb:"] },
+      ],
+      types: ["movie"],
+      catalogs: archiveCatalogs.filter((c) => c.id === "archive-rugby-union" || c.id === "archive-rugby-league"),
+      behaviorHints: { configurable: false, adult: false, p2p: false },
+    };
+  }
 
   return {
     id: ADDON_ID,
