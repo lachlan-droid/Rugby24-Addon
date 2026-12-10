@@ -2,7 +2,7 @@
 //
 //   node scripts/backfill-rugby24.mjs --days=365            # full 12-month backfill
 //   node scripts/backfill-rugby24.mjs --days=7              # fast incremental (6h GitHub Action)
-//   node scripts/backfill-rugby24.mjs --days=30 --enrich=60      # + upgrade last 30 days to SportsDB artwork
+//   node scripts/backfill-rugby24.mjs --days=30 --enrich=200 --slow   # one-off: SportsDB posters for the last 30 days
 //   options: --refresh-days=N (default min(days,30)), --max-pages=N, --include-highlights
 //
 // Requires CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID (KV namespace id is read from wrangler.toml
@@ -110,10 +110,14 @@ const remoteKv = {
 };
 
 // Always on: recent league results + match-day schedules give new games their TheSportsDB thumbnails.
+// --slow: gentle pacing and wait-and-retry on rate limits (for the one-off 30-day artwork fill).
+const slow = process.argv.includes("--slow");
+const premiumKey = Boolean(process.env.SPORTSDB_API_KEY && process.env.SPORTSDB_API_KEY !== "123");
 const sportsDbClient = new SportsDbClient({
   apiKey: process.env.SPORTSDB_API_KEY || "123",
   maxSubrequests: maxSportsDbLookups * 6 + 60,
-  minIntervalMs: process.env.SPORTSDB_API_KEY && process.env.SPORTSDB_API_KEY !== "123" ? 650 : 2300,
+  minIntervalMs: slow ? 4000 : premiumKey ? 650 : 2300,
+  waitOn429Ms: slow ? 60000 : 0,
 });
 
 let pageCount = 0;
