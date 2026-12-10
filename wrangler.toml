@@ -8,7 +8,7 @@ workers_dev = true
 # Then replace the placeholder id below with the returned namespace id.
 [[kv_namespaces]]
 binding = "SPORTSDB_CACHE"
-id = "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"
+id = "9356a4c4a2b348578c2a024b6f475653"
 
 [triggers]
 # Background sync every 20 minutes to enrich new Sports Replay matches & teams
