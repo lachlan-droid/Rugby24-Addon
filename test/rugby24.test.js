@@ -351,3 +351,46 @@ test("Japan Rugby League One is rugby union, and misfiled League One games move 
   assert.equal(dump["archive:rugby-union"][stubId].event.strLeague, "Japan Rugby League One");
   assert.equal(dump["archive:rugby-union"][stubId].streams[0].videoId, "12345678");
 });
+
+test("refreshRecentArtwork upgrades the last 30 days only: stand-ins relinked, late thumbnails filled in", async () => {
+  const { refreshRecentArtwork } = await import("../src/rugby24/backfill.js");
+  const rec = (id, extra, streams) => ({ status: "matched", schemaVersion: 1, event: { idEvent: id, ...extra }, streams });
+  const kv = createMockKv({
+    "archive:rugby-union": {
+      "r24-toulon-bordeaux-begles-2026-12-06": rec("r24-toulon-bordeaux-begles-2026-12-06",
+        { strEvent: "Toulon vs Bordeaux Begles", strLeague: "Top 14", strHomeTeam: "Toulon", strAwayTeam: "Bordeaux Begles", dateEvent: "2026-12-06" },
+        [{ kind: "okru", videoId: "16771252292308", pageUrl: "p1" }]),
+      "2700001": rec("2700001",
+        { strEvent: "Sale Sharks vs Exeter Chiefs", strHomeTeam: "Sale Sharks", strAwayTeam: "Exeter Chiefs", dateEvent: "2026-12-06", strThumb: "" },
+        [{ kind: "okru", videoId: "16771191147220", pageUrl: "p2" }]),
+      "r24-old-2026-09-01": rec("r24-old-2026-09-01",
+        { strEvent: "Old vs Game", strHomeTeam: "Old", strAwayTeam: "Game", dateEvent: "2026-09-01" },
+        [{ kind: "okru", videoId: "11111111", pageUrl: "p3" }]),
+    },
+    "archive:rugby-league": {},
+  });
+  const looked = [];
+  const sportsDbClient = {
+    hasBudget: () => true,
+    lookupMatchEvent: async (m) => {
+      looked.push(m.homeTeam);
+      return m.homeTeam === "Toulon"
+        ? { idEvent: "2700002", strEvent: "RC Toulonnais vs Union Bordeaux Begles", strLeague: "French Top 14", strHomeTeam: "RC Toulonnais", strAwayTeam: "Union Bordeaux Begles", dateEvent: "2026-12-06", strThumb: "https://r2.thesportsdb.com/toulon.jpg" }
+        : null;
+    },
+    lookupEventById: async (id) => (id === "2700001" ? { idEvent: "2700001", strThumb: "https://r2.thesportsdb.com/sale.jpg" } : null),
+  };
+  const store = new KvBundleStore(kv);
+  const res = await refreshRecentArtwork({ store, sportsDbClient, pool: {}, refreshDays: 30, nowMs: NOW, maxLookups: 10 });
+  await store.flush();
+  assert.equal(res.relinked, 1);
+  assert.equal(res.thumbsUpdated, 1);
+  assert.deepEqual(looked, ["Toulon"]);
+  const union = kv.dump()["archive:rugby-union"];
+  assert.ok(!union["r24-toulon-bordeaux-begles-2026-12-06"]);
+  assert.equal(union["2700002"].event.strThumb, "https://r2.thesportsdb.com/toulon.jpg");
+  assert.equal(union["2700002"].streams[0].videoId, "16771252292308");
+  assert.equal(union["2700001"].event.strThumb, "https://r2.thesportsdb.com/sale.jpg");
+  assert.equal(union["2700001"].event.strEvent, "Sale Sharks vs Exeter Chiefs");
+  assert.ok(union["r24-old-2026-09-01"], "older than 30 days is left alone");
+});

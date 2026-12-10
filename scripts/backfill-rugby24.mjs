@@ -2,7 +2,8 @@
 //
 //   node scripts/backfill-rugby24.mjs --days=365            # full 12-month backfill
 //   node scripts/backfill-rugby24.mjs --days=7              # fast incremental (6h GitHub Action)
-//   node scripts/backfill-rugby24.mjs --days=30 --enrich=10 --max-pages=50 --include-highlights
+//   node scripts/backfill-rugby24.mjs --days=30 --enrich=60      # + upgrade last 30 days to SportsDB artwork
+//   options: --refresh-days=N (default min(days,30)), --max-pages=N, --include-highlights
 //
 // Requires CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID (KV namespace id is read from wrangler.toml
 // unless CLOUDFLARE_KV_NAMESPACE_ID is set). Optional SPORTSDB_API_KEY for uncached SportsDB lookups.
@@ -88,6 +89,7 @@ const maxSportsDbLookups = Math.max(Number(getArgValue("--enrich", "25")) || 0, 
 const maxPages = Math.max(Number(getArgValue("--max-pages", "0")) || 0, 0) || Infinity;
 const delayMs = Math.max(Number(getArgValue("--delay-ms", "400")) || 0, 0);
 const fullOnly = !process.argv.includes("--include-highlights");
+const refreshDays = Math.min(Math.max(Number(getArgValue("--refresh-days", String(Math.min(days, 30)))) || 0, 0), 365);
 
 const kvBase = `https://api.cloudflare.com/client/v4/accounts/${accountId}/storage/kv/namespaces/${namespaceId}/values`;
 const remoteKv = {
@@ -110,7 +112,7 @@ const remoteKv = {
 // Always on: recent league results + match-day schedules give new games their TheSportsDB thumbnails.
 const sportsDbClient = new SportsDbClient({
   apiKey: process.env.SPORTSDB_API_KEY || "123",
-  maxSubrequests: maxSportsDbLookups * 6 + 30,
+  maxSubrequests: maxSportsDbLookups * 6 + 60,
   minIntervalMs: process.env.SPORTSDB_API_KEY && process.env.SPORTSDB_API_KEY !== "123" ? 650 : 2300,
 });
 
@@ -128,6 +130,7 @@ const stats = await backfillFromRugby24({
   fullOnly,
   maxPages,
   maxSportsDbLookups,
+  refreshDays,
   log: (line) => console.log(line),
 });
 

@@ -133,7 +133,7 @@ function archiveKeyForSportsDbEvent(ev) {
  * discovered Rugby24 games against: the latest results of every configured rugby league, plus the
  * full rugby schedule of each new game's date. Only events that a stream is attached to get stored.
  */
-export async function buildSportsDbPool(sportsDbClient, dates = [], { maxDays = 10 } = {}) {
+export async function buildSportsDbPool(sportsDbClient, dates = [], { maxDays = 31 } = {}) {
   const pool = { "rugby-union": {}, "rugby-league": {} };
   if (!sportsDbClient) return pool;
   const add = (archiveKey, ev) => {
@@ -188,7 +188,7 @@ export async function relinkRugby24Stubs(store, archiveKey, nowIso = new Date().
   const bundle = await store.getArchiveBundle(archiveKey);
   let relinked = 0;
   for (const [stubId, stub] of Object.entries(bundle)) {
-    if (!stubId.startsWith("r24-") || !stub?.event) continue;
+    if (!/^(?:r24|nzb)-/.test(stubId) || !stub?.event) continue;
     const ev = stub.event;
     const target = findMatchingArchiveEvent(
       { ...pool, ...bundle },
@@ -208,6 +208,86 @@ export async function relinkRugby24Stubs(store, archiveKey, nowIso = new Date().
   return relinked;
 }
 
+const isStubId = (id) => /^(?:r24|nzb)-/.test(String(id || ""));
+
+/** Records from the last `refreshDays` days that still lack real TheSportsDB artwork. */
+export function findRecordsNeedingArtwork(bundles, refreshDays, nowMs = Date.now()) {
+  const out = [];
+  for (const key of RUGBY24_ARCHIVE_KEYS) {
+    for (const [id, rec] of Object.entries(bundles[key] || {})) {
+      if (!rec?.event || !isWithinDays(rec.event.dateEvent, refreshDays, nowMs)) continue;
+      if (isStubId(id) || !rec.event.strThumb) out.push({ archiveKey: key, id, rec });
+    }
+  }
+  return out;
+}
+
+/**
+ * Upgrades recent games to TheSportsDB artwork: stand-ins (r24-/nzb-) are relinked to real events
+ * (from the fresh pool, else a per-match search), and linked events missing a thumbnail are refreshed.
+ */
+export async function refreshRecentArtwork({
+  store,
+  sportsDbClient,
+  pool,
+  refreshDays,
+  nowMs = Date.now(),
+  maxLookups = 0,
+  nowIso = new Date(nowMs).toISOString(),
+}) {
+  const result = { relinked: 0, thumbsUpdated: 0, lookups: 0 };
+  for (const key of RUGBY24_ARCHIVE_KEYS) {
+    result.relinked += await relinkRugby24Stubs(store, key, nowIso, pool[key] || {});
+  }
+
+  const bundles = {};
+  for (const key of RUGBY24_ARCHIVE_KEYS) bundles[key] = await store.getArchiveBundle(key);
+  const canLookup = () => sportsDbClient && result.lookups < maxLookups && sportsDbClient.hasBudget(1);
+
+  for (const { archiveKey, id, rec } of findRecordsNeedingArtwork(bundles, refreshDays, nowMs)) {
+    const bundle = bundles[archiveKey];
+    if (!bundle[id]) continue;
+
+    if (!isStubId(id)) {
+      // Linked event without a thumbnail yet: SportsDB volunteers often add it a few days later
+      let fresh = pool[archiveKey]?.[id]?.event || null;
+      if (!fresh?.strThumb && canLookup() && sportsDbClient.lookupEventById) {
+        result.lookups += 1;
+        fresh = await sportsDbClient.lookupEventById(id);
+      }
+      if (fresh?.strThumb) {
+        await store.setArchiveEvent(archiveKey, "rugby", { ...rec.event, ...fresh }, nowIso, rec.streams);
+        result.thumbsUpdated += 1;
+      }
+      continue;
+    }
+
+    // Stand-in that the pool could not match: search SportsDB for this fixture directly
+    if (!canLookup()) continue;
+    result.lookups += 1;
+    const looked = await sportsDbClient.lookupMatchEvent({
+      sportKey: "rugby",
+      cleanTitle: rec.event.strEvent,
+      homeTeam: rec.event.strHomeTeam,
+      awayTeam: rec.event.strAwayTeam,
+      isMmaEvent: false,
+      isRugbyLeague: archiveKey === "rugby-league",
+      date: rec.event.dateEvent,
+    });
+    if (!looked?.idEvent || isStubId(looked.idEvent)) continue;
+    let streams = bundle[looked.idEvent]?.streams || [];
+    for (const s of [...(rec.streams || [])].reverse()) {
+      streams = s?.kind === "okru" ? mergeOkRuStream(streams, s) : [...streams, s];
+    }
+    if (!looked.strLeague) looked.strLeague = rec.event.strLeague;
+    await store.setArchiveEvent(archiveKey, "rugby", looked, nowIso, streams.slice(0, 10));
+    delete bundle[id];
+    store.recordDelete(archiveBundleKey(archiveKey), id);
+    result.relinked += 1;
+  }
+  return result;
+}
+
 /**
  * Discovers Rugby24.net replays via sitemap, extracts OK.ru embed ids, links each match to the
  * TheSportsDB event already in `archive:rugby-union` / `archive:rugby-league` (or looks it up),
@@ -221,6 +301,7 @@ export async function backfillFromRugby24({
   fullOnly = true,
   maxPages = Infinity,
   maxSportsDbLookups = 0,
+  refreshDays = 30,
   flushEvery = 10,
   nowMs = Date.now(),
   log = () => {},
@@ -256,8 +337,10 @@ export async function backfillFromRugby24({
   const nowIso = new Date(nowMs).toISOString();
 
   const newMatches = matches.filter((m) => !knownPages.has(m.url));
-  const pool = newMatches.length
-    ? await buildSportsDbPool(sportsDbClient, newMatches.map((m) => m.dateEvent))
+  const needingArtwork = findRecordsNeedingArtwork(bundles, refreshDays, nowMs);
+  const poolDates = [...newMatches.map((m) => m.dateEvent), ...needingArtwork.map((r) => r.rec.event.dateEvent)];
+  const pool = poolDates.length
+    ? await buildSportsDbPool(sportsDbClient, poolDates)
     : { "rugby-union": {}, "rugby-league": {} };
   stats.sportsDbPool = Object.keys(pool["rugby-union"]).length + Object.keys(pool["rugby-league"]).length;
 
@@ -327,10 +410,27 @@ export async function backfillFromRugby24({
   // Move stand-in entries filed under the wrong row (e.g. Japan Rugby League One once landed in Rugby League).
   stats.refiled = await refileRugby24Stubs(store, nowIso);
 
-  // Re-attach earlier stand-in entries to real SportsDB events now present in KV.
-  stats.relinked = 0;
-  for (const key of RUGBY24_ARCHIVE_KEYS) {
-    stats.relinked += await relinkRugby24Stubs(store, key, nowIso, pool[key]);
+  // Give recent games real TheSportsDB artwork (relink stand-ins, fill in late thumbnails).
+  const artwork = await refreshRecentArtwork({
+    store,
+    sportsDbClient,
+    pool,
+    refreshDays,
+    nowMs,
+    nowIso,
+    maxLookups: Math.max(maxSportsDbLookups - stats.sportsDbLookups, 0),
+  });
+  stats.relinked = artwork.relinked;
+  stats.thumbsUpdated = artwork.thumbsUpdated;
+  stats.sportsDbLookups += artwork.lookups;
+  const stillMissing = findRecordsNeedingArtwork(
+    Object.fromEntries(await Promise.all(RUGBY24_ARCHIVE_KEYS.map(async (k) => [k, await store.getArchiveBundle(k)]))),
+    refreshDays,
+    nowMs,
+  );
+  stats.recentMissingArtwork = stillMissing.length;
+  for (const { archiveKey, rec } of stillMissing) {
+    log(`  no SportsDB artwork yet: [${archiveKey}] ${rec.event.dateEvent} ${rec.event.strEvent}`);
   }
 
   // Clean documentary/DVD junk and enforce the rolling 365-day window.

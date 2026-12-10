@@ -4,14 +4,14 @@ on:
   schedule:
     # Every 30 minutes: pick up newly posted Rugby24 replays (last 3 days)
     - cron: "*/30 * * * *"
-    # Daily 5:30am Sydney summer time (18:30 UTC; 4:30am during AEST winter): deeper 21-day catch-up
+    # Daily 5:30am Sydney summer time (18:30 UTC; 4:30am during AEST winter): 30-day catch-up + artwork sweep
     - cron: "30 18 * * *"
   workflow_dispatch:
     inputs:
       days:
         description: "Lookback window in days (365 for a full backfill)"
         required: false
-        default: "21"
+        default: "30"
 
 concurrency:
   group: sync-rugby24
@@ -40,11 +40,12 @@ jobs:
             echo "Secrets CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID not configured yet; skipping."
             exit 0
           fi
+          # 30-min runs: new games + artwork for the last 3 days. Daily 5:30am: 30-day artwork sweep.
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            DAYS="${{ github.event.inputs.days || '21' }}"
+            DAYS="${{ github.event.inputs.days || '30' }}"; REFRESH=30; ENRICH=60
           elif [ "${{ github.event.schedule }}" = "30 18 * * *" ]; then
-            DAYS=21
+            DAYS=30; REFRESH=30; ENRICH=60
           else
-            DAYS=3
+            DAYS=3; REFRESH=3; ENRICH=15
           fi
-          node scripts/backfill-rugby24.mjs "--days=$DAYS" --enrich=10
+          node scripts/backfill-rugby24.mjs "--days=$DAYS" "--refresh-days=$REFRESH" "--enrich=$ENRICH"
