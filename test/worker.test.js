@@ -157,11 +157,14 @@ test("end-to-end scheduled sync + token-gated Nuvio TV catalog, meta, series, an
   assert.equal(syncStats.matchedMovies, 2);
   assert.ok(kv.puts <= 4, `Expected bundled KV writes <= 4, got ${kv.puts}`);
 
-  // Second sync immediately after should do ZERO KV writes (everything is fresh)
-  const putsBefore = kv.puts;
+  // Second run finishes remaining archive league seasons; third run does ZERO KV writes
   const secondSync = await handleScheduled({}, env, {}, deps);
   assert.equal(secondSync.enrichedMovies, 0);
-  assert.equal(kv.puts, putsBefore);
+  const putsBeforeThird = kv.puts;
+  const thirdSync = await handleScheduled({}, env, {}, deps);
+  assert.equal(thirdSync.enrichedMovies, 0);
+  assert.equal(thirdSync.archive.leagueSeasonsFetched, 0);
+  assert.equal(kv.puts, putsBeforeThird);
 
   // 2. Requests without ADDON_TOKEN return 404
   const unauth = await handleFetch(new Request("https://addon.workers.dev/manifest.json"), env, {}, deps);
@@ -232,7 +235,91 @@ test("end-to-end scheduled sync + token-gated Nuvio TV catalog, meta, series, an
   const healthRes = await handleFetch(new Request("https://addon.workers.dev/my-private-token/health"), env, {}, deps);
   const health = await healthRes.json();
   assert.equal(health.ok, true);
-  assert.equal(health.sports.rugby.matchedEvents, 2);
+  assert.equal(health.sportsReplayCache.rugby.matchedEvents, 2);
+});
+
+test("12m archive catalog + TorBox stream & server-side /play 302 redirect keep TORBOX_API_KEY hidden", async () => {
+  const kv = createMockKv();
+  await kv.put(
+    "archive:ufc",
+    JSON.stringify({
+      "2389037": {
+        status: "matched",
+        schemaVersion: 1,
+        checkedAt: "2026-12-09T00:00:00.000Z",
+        event: {
+          idEvent: "2389037",
+          strEvent: "UFC 325 Volkanovski vs Lopes 2",
+          strSport: "Fighting",
+          strLeague: "UFC",
+          dateEvent: "2026-01-31",
+          strThumb: "https://r2.thesportsdb.com/images/media/event/thumb/ufc325.jpg",
+          strVideo: "https://www.youtube.com/watch?v=abcdefghijk",
+        },
+      },
+    }),
+  );
+
+  const env = {
+    ADDON_TOKEN: "tok",
+    TORBOX_API_KEY: "super-secret-tb-key",
+    SPORTSDB_API_KEY: "123",
+    SPORTSDB_CACHE: kv,
+  };
+  const deps = {
+    cacheStorage: null,
+    minIntervalMs: 0,
+    fetchImpl: async (url) => {
+      const href = String(url);
+      if (href.includes("api.torbox.app/v1/api/user/me")) {
+        return new Response(JSON.stringify({ success: true, data: { plan: 3, is_subscribed: true } }), { status: 200 });
+      }
+      if (href.includes("api.torbox.app/v1/api/downloads/search")) {
+        return new Response(JSON.stringify({
+          success: true,
+          data: [
+            {
+              id: 501,
+              download_type: "torrent",
+              name: "UFC.325.Volkanovski.vs.Lopes.2.1080p.mkv",
+              files: [{ id: 9, short_name: "UFC.325.Volkanovski.vs.Lopes.2.1080p.mkv", size: 3_000_000_000 }],
+            },
+          ],
+        }), { status: 200 });
+      }
+      if (href.includes("search-api.torbox.app")) {
+        return new Response("<rss><channel></channel></rss>", { status: 200 });
+      }
+      if (href.includes("torrents/requestdl")) {
+        assert.match(href, /token=super-secret-tb-key/);
+        assert.match(href, /torrent_id=501/);
+        assert.match(href, /file_id=9/);
+        return new Response(JSON.stringify({ success: true, data: "https://cdn.torbox.app/direct/ufc325.mkv" }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ success: true, data: [] }), { status: 200 });
+    },
+  };
+
+  // Archive UFC catalog
+  const catRes = await handleFetch(new Request("https://addon.workers.dev/tok/catalog/movie/archive-ufc.json"), env, {}, deps);
+  assert.equal(catRes.status, 200);
+  const cat = await catRes.json();
+  assert.equal(cat.metas.length, 1);
+  assert.equal(cat.metas[0].id, "sportsdb:2389037");
+  assert.equal(cat.metas[0].trailers[0].source, "abcdefghijk");
+
+  // Stream resolution for sportsdb:2389037
+  const streamRes = await handleFetch(new Request("https://addon.workers.dev/tok/stream/movie/sportsdb%3A2389037.json"), env, {}, deps);
+  assert.equal(streamRes.status, 200);
+  const { streams } = await streamRes.json();
+  assert.equal(streams.length, 2); // My TorBox + YouTube highlights
+  assert.match(streams[0].url, /\/tok\/play\/library\/torrents\/501\/9$/);
+  assert.doesNotMatch(streams[0].url, /super-secret-tb-key/);
+
+  // /play 302 redirect to TorBox CDN
+  const playRes = await handleFetch(new Request(streams[0].url), env, {}, deps);
+  assert.equal(playRes.status, 302);
+  assert.equal(playRes.headers.get("Location"), "https://cdn.torbox.app/direct/ufc325.mkv");
 });
 
 test("scheduled sync does not cache items as unmatched when SportsDB returns 429", async () => {

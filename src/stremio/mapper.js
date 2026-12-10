@@ -6,14 +6,26 @@ import {
   normalizeKey,
 } from "../sportsdb/aliases.js";
 import {
+  ARCHIVE_KEYS,
+  ARCHIVE_SPORTS,
+  archiveGenresFor,
+  archiveSportForCatalogId,
+} from "../sportsdb/leagues.js";
+import {
   cleanEpisodeOverview,
   extractIsoDate,
   parseMatchItem,
   parseTeamSeriesItem,
 } from "../sportsdb/parser.js";
+import {
+  classifyRelease,
+  extractYoutubeId,
+  formatBytes,
+} from "../torbox/matcher.js";
+import { normalizeDownloadKind, pickBestVideoFile } from "../torbox/client.js";
 
 export const ADDON_ID = "com.sportsdb.replay.companion";
-export const ADDON_VERSION = "1.0.0";
+export const ADDON_VERSION = "2.0.0";
 export const PAGE_SIZE = 50;
 
 const RUGBY_GENRES = [
@@ -34,17 +46,48 @@ const RUGBY_GENRES = [
 const BASKETBALL_GENRES = ["NBA", "NCAA Men's Basketball", "EuroLeague", "WNBA"];
 const FOOTBALL_GENRES = ["NFL", "NCAA Football"];
 
-export function buildManifest({ version = ADDON_VERSION } = {}) {
+export function buildManifest({ version = ADDON_VERSION, torboxEnabled = false } = {}) {
   const standardExtras = [
     { name: "search", isRequired: false },
     { name: "skip", isRequired: false },
   ];
 
+  const archiveCatalogs = ARCHIVE_KEYS.map((key) => {
+    const cfg = ARCHIVE_SPORTS[key];
+    const genres = archiveGenresFor(key);
+    return {
+      type: "movie",
+      id: cfg.catalogId,
+      name: cfg.catalogName,
+      extra: genres.length
+        ? [{ name: "genre", isRequired: false, options: genres }, ...standardExtras]
+        : standardExtras,
+    };
+  });
+
   const catalogs = [
+    // 12-Month Archive Catalogs (TheSportsDB + TorBox Search/Usenet/Highlights)
+    ...archiveCatalogs,
+    {
+      type: "movie",
+      id: "archive-condensed",
+      name: "Condensed & Highlights",
+      extra: standardExtras,
+    },
+    ...(torboxEnabled
+      ? [{
+          type: "movie",
+          id: "torbox-library",
+          name: "My TorBox Sports Library",
+          extra: standardExtras,
+        }]
+      : []),
+
+    // Recent (<30d) Sports Replay Companion Catalogs (streams stay on Sports Replay)
     {
       type: "movie",
       id: "sportsdb-rugby",
-      name: "Rugby",
+      name: "Rugby (Recent)",
       extra: [
         { name: "genre", isRequired: false, options: RUGBY_GENRES },
         ...standardExtras,
@@ -59,7 +102,7 @@ export function buildManifest({ version = ADDON_VERSION } = {}) {
     {
       type: "movie",
       id: "sportsdb-basketball",
-      name: "Basketball",
+      name: "Basketball (Recent)",
       extra: [
         { name: "genre", isRequired: false, options: BASKETBALL_GENRES },
         ...standardExtras,
@@ -68,7 +111,7 @@ export function buildManifest({ version = ADDON_VERSION } = {}) {
     {
       type: "movie",
       id: "sportsdb-football",
-      name: "American Football",
+      name: "American Football (Recent)",
       extra: [
         { name: "genre", isRequired: false, options: FOOTBALL_GENRES },
         ...standardExtras,
@@ -77,7 +120,7 @@ export function buildManifest({ version = ADDON_VERSION } = {}) {
     {
       type: "movie",
       id: "sportsdb-mma",
-      name: "UFC / MMA",
+      name: "UFC / MMA (Recent)",
       extra: standardExtras,
     },
     {
@@ -105,10 +148,20 @@ export function buildManifest({ version = ADDON_VERSION } = {}) {
     version,
     name: "Sports Replay+ (SportsDB)",
     description:
-      "TheSportsDB posters, team badges, competition rows, and clean match metadata for Sports Replay on Nuvio TV. Streams remain handled by Sports Replay + TorBox.",
+      "12-month Rugby Union, Rugby League, UFC, NBA, NFL & Cricket replay catalogs with TheSportsDB artwork and TorBox streaming, plus companion metadata for Sports Replay on Nuvio TV.",
     resources: [
       { name: "catalog", types: ["movie", "series"] },
-      { name: "meta", types: ["movie", "series"], idPrefixes: ["sports-replay:", "team."] },
+      {
+        name: "meta",
+        types: ["movie", "series"],
+        idPrefixes: ["sports-replay:", "team.", "sportsdb:", "torbox:"],
+      },
+      // Strictly scoped to sportsdb: and torbox: so sports-replay: & team. streams remain on Sports Replay!
+      {
+        name: "stream",
+        types: ["movie"],
+        idPrefixes: ["sportsdb:", "torbox:"],
+      },
     ],
     types: ["movie", "series"],
     catalogs,
@@ -124,6 +177,12 @@ export function posterEndpointUrl(origin, basePath, sportKey, itemId) {
   const cleanOrigin = String(origin || "").replace(/\/+$/, "");
   const cleanBase = String(basePath || "").replace(/\/+$/, "");
   return `${cleanOrigin}${cleanBase}/poster/${encodeURIComponent(sportKey)}/${encodeURIComponent(itemId)}.svg`;
+}
+
+export function archivePosterEndpointUrl(origin, basePath, archiveKey, idEvent) {
+  const cleanOrigin = String(origin || "").replace(/\/+$/, "");
+  const cleanBase = String(basePath || "").replace(/\/+$/, "");
+  return `${cleanOrigin}${cleanBase}/poster/archive/${encodeURIComponent(archiveKey)}/${encodeURIComponent(idEvent)}.svg`;
 }
 
 export function buildMatchMeta(sourceItem, cachedEvent, sportKey, { origin = "", basePath = "" } = {}) {
@@ -179,6 +238,8 @@ export function buildMatchMeta(sourceItem, cachedEvent, sportKey, { origin = "",
     ? classifyRugbyCompetition(event?.strLeague || "", sourceItem.name)
     : competition;
 
+  const ytId = extractYoutubeId(event?.strVideo);
+
   return {
     meta: {
       id: sourceItem.id,
@@ -195,6 +256,7 @@ export function buildMatchMeta(sourceItem, cachedEvent, sportKey, { origin = "",
       runtime: sourceItem.runtime || (sportKey === "rugby" ? "2h" : "2h 30m"),
       country: event?.strCountry || undefined,
       genres,
+      ...(ytId ? { trailers: [{ source: ytId, type: "Trailer" }] } : {}),
       behaviorHints: {
         defaultVideoId: sourceItem.id,
       },
@@ -202,6 +264,115 @@ export function buildMatchMeta(sourceItem, cachedEvent, sportKey, { origin = "",
     category: rugbyCategory,
     competition,
     parsed,
+  };
+}
+
+export function buildArchiveMatchMeta(event, archiveKey, { origin = "", basePath = "" } = {}) {
+  const cfg = ARCHIVE_SPORTS[archiveKey] || { sportKey: "rugby", sportLabel: "Sports" };
+  const id = `sportsdb:${event.idEvent}`;
+  const fallbackPoster = origin ? archivePosterEndpointUrl(origin, basePath, archiveKey, event.idEvent) : "";
+  const artwork = event.strThumb || fallbackPoster || undefined;
+  const background = event.strThumb || event.strBanner || fallbackPoster || undefined;
+  const logo = event.strLeagueBadge || undefined;
+  const displayName = event.strEvent || [event.strHomeTeam, event.strAwayTeam].filter(Boolean).join(" vs ");
+  const league = event.strLeague || cfg.sportLabel;
+  const date = event.dateEvent || "";
+  const genres = [...new Set([cfg.sportLabel, league].filter(Boolean))];
+
+  const seasonRound = [event.strSeason, event.intRound ? `Round ${event.intRound}` : ""]
+    .filter(Boolean)
+    .join(", ");
+  const descParts = [
+    seasonRound ? `${league} (${seasonRound})` : league,
+    displayName,
+    event.strVenue ? `Venue: ${event.strVenue}` : "",
+    date ? `Date: ${date}` : "",
+  ].filter(Boolean);
+  const summaryLine = descParts.join(" • ");
+  const description = event.strDescriptionEN
+    ? `${summaryLine}\n\n${event.strDescriptionEN}`
+    : `${summaryLine}.`;
+
+  const ytId = extractYoutubeId(event.strVideo);
+  const defaultRuntime = cfg.sportKey === "mma"
+    ? "3h 30m"
+    : cfg.sportKey === "football"
+      ? "3h 15m"
+      : cfg.sportKey === "cricket"
+        ? "4h"
+        : cfg.sportKey === "basketball"
+          ? "2h 30m"
+          : "2h";
+
+  return {
+    meta: {
+      id,
+      type: "movie",
+      name: displayName,
+      posterShape: "landscape",
+      poster: artwork,
+      landscapePoster: artwork,
+      background,
+      logo,
+      description,
+      releaseInfo: date || undefined,
+      released: date ? `${date}T00:00:00.000Z` : undefined,
+      runtime: defaultRuntime,
+      country: event.strCountry || undefined,
+      genres,
+      ...(ytId ? { trailers: [{ source: ytId, type: "Trailer" }] } : {}),
+      behaviorHints: {
+        defaultVideoId: id,
+      },
+    },
+    category: league,
+    archiveKey,
+    event,
+  };
+}
+
+export function buildTorBoxLibraryMeta(download, matchedEvent = null, { origin = "", basePath = "" } = {}) {
+  const kind = normalizeDownloadKind(download.download_type);
+  const id = `torbox:${kind}:${download.id}`;
+  const videoFile = pickBestVideoFile(download.files);
+  const rel = classifyRelease(videoFile?.short_name || download.name);
+  const date = matchedEvent?.dateEvent || extractIsoDate(download.name) || String(download.created_at || "").slice(0, 10);
+  const name = matchedEvent?.strEvent || download.name;
+  const fallbackPoster = origin ? posterEndpointUrl(origin, basePath, "rugby", id) : "";
+  const artwork = matchedEvent?.strThumb || fallbackPoster || undefined;
+  const background = matchedEvent?.strThumb || matchedEvent?.strBanner || fallbackPoster || undefined;
+  const size = formatBytes(videoFile?.size || download.size);
+  const replayTag = rel.replayType === "condensed" ? "Condensed" : rel.replayType === "highlights" ? "Highlights" : "Full Match";
+  const genres = [...new Set(["My TorBox", matchedEvent?.strLeague, replayTag].filter(Boolean))];
+
+  const descParts = [
+    matchedEvent?.strLeague || "TorBox Cloud Library",
+    replayTag,
+    rel.quality || "",
+    size,
+    date ? `Date: ${date}` : "",
+  ].filter(Boolean);
+
+  return {
+    meta: {
+      id,
+      type: "movie",
+      name,
+      posterShape: "landscape",
+      poster: artwork,
+      landscapePoster: artwork,
+      background,
+      logo: matchedEvent?.strLeagueBadge || undefined,
+      description: `${descParts.join(" • ")}\n\nFile: ${videoFile?.short_name || download.name}`,
+      releaseInfo: date || undefined,
+      released: date ? `${date}T00:00:00.000Z` : undefined,
+      genres,
+      behaviorHints: {
+        defaultVideoId: id,
+      },
+    },
+    replayType: rel.replayType,
+    download,
   };
 }
 
@@ -247,7 +418,6 @@ export function buildTeamSeriesMeta(sourceSeriesMeta, cachedTeam, eventBundle, s
     const epDate = extractIsoDate(video.released || video.overview || video.title);
     const parsedEp = parseMatchItem({ name: video.title, releaseInfo: epDate }, sportKey);
 
-    // Match this team episode to a cached event by date + team pair so we can enrich title, overview & thumbnail
     const matchedEntry = eventsList.find(({ event }) => {
       if (epDate && event.dateEvent && epDate !== event.dateEvent) return false;
       const evKey = normalizeKey(`${event.strHomeTeam} ${event.strAwayTeam}`);
@@ -263,7 +433,6 @@ export function buildTeamSeriesMeta(sourceSeriesMeta, cachedTeam, eventBundle, s
       (matchedEntry && origin ? posterEndpointUrl(origin, basePath, sportKey, matchedEntry.itemId) : video.thumbnail || undefined);
 
     return {
-      // CRITICAL: Preserve exact id, season, and episode so Sports Replay resolves TorBox streams!
       id: video.id,
       season: video.season,
       episode: video.episode,
@@ -327,17 +496,22 @@ export function filterAndPaginateMetas(entries, extras = {}, pageSize = PAGE_SIZ
 
 export function resolveCatalogRoute(type, catalogId) {
   if (type === "movie") {
-    if (catalogId === "sportsdb-rugby") return { sportKey: "rugby", categoryFilter: null };
+    const archiveCfg = archiveSportForCatalogId(catalogId);
+    if (archiveCfg) return { kind: "archive", archiveKey: archiveCfg.archiveKey, sportKey: archiveCfg.sportKey };
+    if (catalogId === "archive-condensed") return { kind: "condensed" };
+    if (catalogId === "torbox-library") return { kind: "torbox-library" };
+
+    if (catalogId === "sportsdb-rugby") return { kind: "replay", sportKey: "rugby", categoryFilter: null };
     const rugbyRow = RUGBY_COMPETITION_ROWS.find((row) => row.id === catalogId);
-    if (rugbyRow) return { sportKey: "rugby", categoryFilter: rugbyRow.category };
-    if (catalogId === "sportsdb-basketball") return { sportKey: "basketball", categoryFilter: null };
-    if (catalogId === "sportsdb-football") return { sportKey: "football", categoryFilter: null };
-    if (catalogId === "sportsdb-mma") return { sportKey: "mma", categoryFilter: null };
+    if (rugbyRow) return { kind: "replay", sportKey: "rugby", categoryFilter: rugbyRow.category };
+    if (catalogId === "sportsdb-basketball") return { kind: "replay", sportKey: "basketball", categoryFilter: null };
+    if (catalogId === "sportsdb-football") return { kind: "replay", sportKey: "football", categoryFilter: null };
+    if (catalogId === "sportsdb-mma") return { kind: "replay", sportKey: "mma", categoryFilter: null };
   }
   if (type === "series") {
-    if (catalogId === "sportsdb-rugby-teams") return { sportKey: "rugby" };
-    if (catalogId === "sportsdb-basketball-teams") return { sportKey: "basketball" };
-    if (catalogId === "sportsdb-football-teams") return { sportKey: "football" };
+    if (catalogId === "sportsdb-rugby-teams") return { kind: "replay-series", sportKey: "rugby" };
+    if (catalogId === "sportsdb-basketball-teams") return { kind: "replay-series", sportKey: "basketball" };
+    if (catalogId === "sportsdb-football-teams") return { kind: "replay-series", sportKey: "football" };
   }
   return null;
 }

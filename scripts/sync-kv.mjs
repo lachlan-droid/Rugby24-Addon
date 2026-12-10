@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { SportsDbClient } from "../src/sportsdb/client.js";
+import { syncArchiveCatalogs } from "../src/sportsdb/archive.js";
 import { SportsReplayClient } from "../src/sports-replay/client.js";
 import { KvBundleStore } from "../src/cache/store.js";
 import { runScheduledSync } from "../src/sync/scheduler.js";
@@ -22,10 +23,11 @@ await loadDevVars();
 const apiToken = process.env.CLOUDFLARE_API_TOKEN;
 const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
 const namespaceId = process.env.CLOUDFLARE_KV_NAMESPACE_ID;
-const manifestUrl = process.env.SPORTS_REPLAY_MANIFEST;
+const manifestUrl = process.env.SPORTS_REPLAY_MANIFEST || "";
+const mode = (process.argv[2] || "all").toLowerCase(); // "all" | "recent" | "archive"
 
-if (!apiToken || !accountId || !namespaceId || !manifestUrl) {
-  console.error("Missing required env vars: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_KV_NAMESPACE_ID, SPORTS_REPLAY_MANIFEST");
+if (!apiToken || !accountId || !namespaceId) {
+  console.error("Missing required env vars: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_KV_NAMESPACE_ID");
   process.exit(1);
 }
 
@@ -53,13 +55,24 @@ const remoteKv = {
   },
 };
 
-const replayClient = new SportsReplayClient({ manifestUrl, cacheStorage: null });
 const sportsDbClient = new SportsDbClient({
   apiKey: process.env.SPORTSDB_API_KEY || "123",
   maxSubrequests: Math.max(Number(process.env.SYNC_MAX_LOOKUPS || 45), 5),
-  minIntervalMs: Math.max(Number(process.env.SPORTSDB_MIN_INTERVAL_MS || 2200), 0),
+  minIntervalMs: Math.max(Number(process.env.SPORTSDB_MIN_INTERVAL_MS || (process.env.SPORTSDB_API_KEY && process.env.SPORTSDB_API_KEY !== "123" ? 650 : 2300)), 0),
 });
 const store = new KvBundleStore(remoteKv);
 
-const stats = await runScheduledSync({ replayClient, sportsDbClient, store });
-console.log("Remote KV sync complete:", JSON.stringify(stats, null, 2));
+if ((mode === "all" || mode === "archive") && sportsDbClient.hasBudget(1)) {
+  const archiveStats = await syncArchiveCatalogs({
+    sportsDbClient,
+    store,
+    force: process.argv.includes("--force"),
+  });
+  console.log("Archive 12m KV sync complete:", JSON.stringify(archiveStats, null, 2));
+}
+
+if ((mode === "all" || mode === "recent") && manifestUrl && sportsDbClient.hasBudget(1)) {
+  const replayClient = new SportsReplayClient({ manifestUrl, cacheStorage: null });
+  const recentStats = await runScheduledSync({ replayClient, sportsDbClient, store });
+  console.log("Recent Sports Replay KV sync complete:", JSON.stringify(recentStats, null, 2));
+}

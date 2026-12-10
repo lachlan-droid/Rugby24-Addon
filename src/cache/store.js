@@ -14,6 +14,12 @@ export function teamBundleKey(sportKey) {
   return `teams:${sportKey}`;
 }
 
+export function archiveBundleKey(archiveKey) {
+  return `archive:${archiveKey}`;
+}
+
+export const ARCHIVE_META_KEY = "archive:meta";
+
 export function shouldLookupEventRecord(record, nowMs = Date.now()) {
   if (!record || record.schemaVersion !== CACHE_SCHEMA_VERSION) return true;
   const checkedAt = Date.parse(record.checkedAt || "");
@@ -89,6 +95,38 @@ export class KvBundleStore {
 
   async getTeamBundle(sportKey) {
     return this.loadBundle(teamBundleKey(sportKey));
+  }
+
+  async getArchiveBundle(archiveKey) {
+    return this.loadBundle(archiveBundleKey(archiveKey));
+  }
+
+  async getArchiveMeta() {
+    return this.loadBundle(ARCHIVE_META_KEY);
+  }
+
+  async setArchiveEvent(archiveKey, sportKey, event, nowIso = new Date().toISOString()) {
+    if (!event?.idEvent) return null;
+    const key = archiveBundleKey(archiveKey);
+    const bundle = await this.loadBundle(key);
+    const record = {
+      status: "matched",
+      schemaVersion: CACHE_SCHEMA_VERSION,
+      checkedAt: nowIso,
+      event,
+    };
+    bundle[event.idEvent] = record;
+    this.recordUpsert(key, event.idEvent, record);
+    if (sportKey && sportKey !== "mma") {
+      await this.harvestTeamsFromEvent(sportKey, event, nowIso);
+    }
+    return record;
+  }
+
+  async markArchiveLeagueSynced(leagueSeasonKey, nowIso = new Date().toISOString()) {
+    const meta = await this.loadBundle(ARCHIVE_META_KEY);
+    meta[leagueSeasonKey] = nowIso;
+    this.recordUpsert(ARCHIVE_META_KEY, leagueSeasonKey, nowIso);
   }
 
   async setEventRecord(sportKey, itemId, event, nowIso = new Date().toISOString()) {

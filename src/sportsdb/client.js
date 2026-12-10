@@ -97,6 +97,7 @@ export function sanitizeEventRecord(event) {
     strLeagueBadge: cleanUrl(event.strLeagueBadge),
     strHomeTeamBadge: cleanUrl(event.strHomeTeamBadge),
     strAwayTeamBadge: cleanUrl(event.strAwayTeamBadge),
+    strVideo: cleanUrl(event.strVideo),
     strDescriptionEN: String(event.strDescriptionEN || "").trim().slice(0, 400),
   };
 }
@@ -219,6 +220,14 @@ export class SportsDbClient {
     const data = await this.fetchJson("lookupteam.php", { id: idTeam });
     const team = Array.isArray(data?.teams) ? data.teams[0] : null;
     return sanitizeTeamRecord(team);
+  }
+
+  async fetchEventsBySeason(idLeague, season) {
+    if (!idLeague || !season) return null;
+    const data = await this.fetchJson("eventsseason.php", { id: idLeague, s: season });
+    if (!data) return null;
+    const events = Array.isArray(data?.events) ? data.events : [];
+    return events.map((ev) => sanitizeEventRecord(ev)).filter(Boolean);
   }
 
   async fetchEventsByDay(date, sportKey) {

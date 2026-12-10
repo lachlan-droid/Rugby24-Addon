@@ -31,6 +31,14 @@ export const SPORTS_CONFIG = {
     sourceSeriesCatalog: null,
     accentColor: "#ef4444",
   },
+  cricket: {
+    sportKey: "cricket",
+    sportLabel: "Cricket",
+    sportsDbSport: "Cricket",
+    sourceMovieCatalog: null,
+    sourceSeriesCatalog: null,
+    accentColor: "#14b8a6",
+  },
 };
 
 export const RUGBY_COMPETITION_ROWS = [

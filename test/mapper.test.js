@@ -9,15 +9,24 @@ import {
   resolveCatalogRoute,
 } from "../src/stremio/mapper.js";
 
-test("manifest declares companion catalog + meta resources without stream", () => {
-  const manifest = buildManifest();
-  assert.equal(manifest.resources.some((r) => r.name === "stream"), false);
+test("manifest scopes stream strictly to sportsdb:/torbox: and includes 12m archive catalogs", () => {
+  const manifest = buildManifest({ torboxEnabled: true });
+  assert.equal(manifest.version, "2.0.0");
+  const streamRes = manifest.resources.find((r) => r.name === "stream");
+  assert.deepEqual(streamRes.idPrefixes, ["sportsdb:", "torbox:"]);
+  assert.equal(streamRes.idPrefixes.includes("sports-replay:"), false);
   const metaRes = manifest.resources.find((r) => r.name === "meta");
-  assert.deepEqual(metaRes.idPrefixes, ["sports-replay:", "team."]);
+  assert.deepEqual(metaRes.idPrefixes, ["sports-replay:", "team.", "sportsdb:", "torbox:"]);
   assert.deepEqual(metaRes.types, ["movie", "series"]);
+  assert.ok(manifest.catalogs.some((c) => c.id === "archive-rugby-union" && c.type === "movie"));
+  assert.ok(manifest.catalogs.some((c) => c.id === "archive-rugby-league" && c.type === "movie"));
+  assert.ok(manifest.catalogs.some((c) => c.id === "archive-ufc" && c.type === "movie"));
+  assert.ok(manifest.catalogs.some((c) => c.id === "archive-nba" && c.type === "movie"));
+  assert.ok(manifest.catalogs.some((c) => c.id === "archive-nfl" && c.type === "movie"));
+  assert.ok(manifest.catalogs.some((c) => c.id === "archive-cricket" && c.type === "movie"));
+  assert.ok(manifest.catalogs.some((c) => c.id === "archive-condensed" && c.type === "movie"));
+  assert.ok(manifest.catalogs.some((c) => c.id === "torbox-library" && c.type === "movie"));
   assert.ok(manifest.catalogs.some((c) => c.id === "sportsdb-rugby" && c.type === "movie"));
-  assert.ok(manifest.catalogs.some((c) => c.id === "sportsdb-rugby-premiership" && c.type === "movie"));
-  assert.ok(manifest.catalogs.some((c) => c.id === "sportsdb-basketball" && c.type === "movie"));
   assert.ok(manifest.catalogs.some((c) => c.id === "sportsdb-rugby-teams" && c.type === "series"));
 });
 
@@ -152,10 +161,17 @@ test("supports genre, search, and skip filtering and catalog route resolution", 
   assert.equal(filtered[0].id, "1");
 
   assert.deepEqual(resolveCatalogRoute("movie", "sportsdb-rugby-top14"), {
+    kind: "replay",
     sportKey: "rugby",
     categoryFilter: "Top 14",
   });
+  assert.deepEqual(resolveCatalogRoute("movie", "archive-ufc"), {
+    kind: "archive",
+    archiveKey: "ufc",
+    sportKey: "mma",
+  });
   assert.deepEqual(resolveCatalogRoute("series", "sportsdb-rugby-teams"), {
+    kind: "replay-series",
     sportKey: "rugby",
   });
 });

@@ -1,21 +1,39 @@
 import { SPORTS_CONFIG, displayCompetitionName } from "./sportsdb/aliases.js";
 import { SportsDbClient } from "./sportsdb/client.js";
+import { ARCHIVE_KEYS, ARCHIVE_SPORTS } from "./sportsdb/leagues.js";
+import { findArchiveEventById, syncArchiveCatalogs } from "./sportsdb/archive.js";
 import { parseMatchItem, parseTeamSeriesItem } from "./sportsdb/parser.js";
 import { KvBundleStore, shouldLookupEventRecord } from "./cache/store.js";
 import { SportsReplayClient } from "./sports-replay/client.js";
 import { buildMatchPosterSvg, fetchBadgeDataUri } from "./poster/svg.js";
 import {
+  TorBoxClient,
+  normalizeDownloadKind,
+  parseCustomIndexers,
+  pickBestVideoFile,
+} from "./torbox/client.js";
+import {
+  buildSearchQueries,
+  buildStreamsForEvent,
+  classifyRelease,
+  decodePlayToken,
+  extractYoutubeId,
+  formatBytes,
+  scoreReleaseMatch,
+} from "./torbox/matcher.js";
+import {
+  buildArchiveMatchMeta,
   buildManifest,
   buildMatchMeta,
   buildTeamSeriesMeta,
   buildTeamSeriesPreview,
+  buildTorBoxLibraryMeta,
   filterAndPaginateMetas,
   parseExtraSegment,
   resolveCatalogRoute,
   sportKeyFromTeamSeriesId,
 } from "./stremio/mapper.js";
 import {
-  enrichUncachedMoviesInBackground,
   findTeamInBundle,
   runScheduledSync,
 } from "./sync/scheduler.js";
@@ -63,12 +81,14 @@ function stripTokenPrefix(pathname, token) {
 
 function createClients(env, { fetchImpl = fetch, cacheStorage = undefined, maxSubrequests = 8, minIntervalMs = 0 } = {}) {
   const catalogTtl = Math.max(Number(env.CATALOG_CACHE_TTL_SECONDS || 300), 30);
-  const replayClient = new SportsReplayClient({
-    manifestUrl: env.SPORTS_REPLAY_MANIFEST,
-    fetchImpl,
-    cacheStorage: cacheStorage === undefined ? (typeof caches !== "undefined" ? caches.default : null) : cacheStorage,
-    edgeCacheTtlSeconds: catalogTtl,
-  });
+  const replayClient = env.SPORTS_REPLAY_MANIFEST
+    ? new SportsReplayClient({
+        manifestUrl: env.SPORTS_REPLAY_MANIFEST,
+        fetchImpl,
+        cacheStorage: cacheStorage === undefined ? (typeof caches !== "undefined" ? caches.default : null) : cacheStorage,
+        edgeCacheTtlSeconds: catalogTtl,
+      })
+    : null;
   const sportsDbClient = new SportsDbClient({
     apiKey: env.SPORTSDB_API_KEY || "123",
     apiBase: env.SPORTSDB_API_BASE,
@@ -76,22 +96,112 @@ function createClients(env, { fetchImpl = fetch, cacheStorage = undefined, maxSu
     maxSubrequests,
     minIntervalMs,
   });
+  const torboxClient = new TorBoxClient({
+    apiKey: env.TORBOX_API_KEY || "",
+    fetchImpl,
+    customIndexers: parseCustomIndexers(env.CUSTOM_INDEXERS_JSON || ""),
+  });
   const store = new KvBundleStore(env.SPORTSDB_CACHE);
-  return { replayClient, sportsDbClient, store };
+  return { replayClient, sportsDbClient, torboxClient, store };
 }
 
-async function handleCatalogRequest({ type, catalogId, extras, env, ctx, origin, basePath, deps }) {
+async function loadAllArchiveEvents(store) {
+  const bundles = await Promise.all(ARCHIVE_KEYS.map(async (key) => ({
+    archiveKey: key,
+    bundle: await store.getArchiveBundle(key),
+  })));
+  const all = [];
+  for (const { archiveKey, bundle } of bundles) {
+    for (const rec of Object.values(bundle || {})) {
+      if (rec?.event) all.push({ archiveKey, event: rec.event });
+    }
+  }
+  return all;
+}
+
+function matchDownloadToEvent(downloadName, allArchiveEvents) {
+  let best = null;
+  let bestScore = 0;
+  for (const { archiveKey, event } of allArchiveEvents) {
+    const sportKey = ARCHIVE_SPORTS[archiveKey]?.sportKey || "rugby";
+    const score = scoreReleaseMatch(downloadName, event, sportKey);
+    if (score > bestScore && score >= 0.7) {
+      bestScore = score;
+      best = event;
+    }
+  }
+  return best;
+}
+
+async function handleCatalogRequest({ type, catalogId, extras, env, origin, basePath, deps }) {
   const route = resolveCatalogRoute(type, catalogId);
   if (!route) return jsonResponse({ metas: [] }, { status: 404 });
 
-  const { replayClient, sportsDbClient, store } = createClients(env, {
+  const { replayClient, torboxClient, store } = createClients(env, {
     ...deps,
     maxSubrequests: 6,
   });
-  const cfg = SPORTS_CONFIG[route.sportKey];
   const catalogTtl = Math.max(Number(env.CATALOG_CACHE_TTL_SECONDS || 300), 30);
 
-  if (type === "movie") {
+  // 1. 12-Month Archive Catalogs (`archive-rugby-union`, `archive-rugby-league`, `archive-ufc`, `archive-nba`, `archive-nfl`, `archive-cricket`)
+  if (route.kind === "archive") {
+    const bundle = await store.getArchiveBundle(route.archiveKey);
+    const entries = Object.values(bundle || {})
+      .filter((rec) => rec?.event)
+      .map((rec) => buildArchiveMatchMeta(rec.event, route.archiveKey, { origin, basePath }))
+      .sort((a, b) => String(b.meta.releaseInfo || "").localeCompare(String(a.meta.releaseInfo || "")));
+
+    const metas = filterAndPaginateMetas(entries, extras);
+    return jsonResponse({ metas }, { cacheControl: `public, max-age=${catalogTtl}` });
+  }
+
+  // 2. Condensed & Highlights Catalog (My TorBox condensed files + 12m matches with official YouTube highlights)
+  if (route.kind === "condensed") {
+    const [allArchive, myDownloads] = await Promise.all([
+      loadAllArchiveEvents(store),
+      torboxClient.isConfigured ? torboxClient.listMyDownloads({ limit: 150 }) : Promise.resolve([]),
+    ]);
+
+    const entries = [];
+    for (const dl of myDownloads) {
+      const rel = classifyRelease(dl.name);
+      if (rel.replayType !== "condensed" && rel.replayType !== "highlights") continue;
+      const matchedEvent = matchDownloadToEvent(dl.name, allArchive);
+      entries.push(buildTorBoxLibraryMeta(dl, matchedEvent, { origin, basePath }));
+    }
+
+    for (const { archiveKey, event } of allArchive) {
+      if (!extractYoutubeId(event.strVideo)) continue;
+      entries.push(buildArchiveMatchMeta(event, archiveKey, { origin, basePath }));
+    }
+
+    entries.sort((a, b) => String(b.meta.releaseInfo || "").localeCompare(String(a.meta.releaseInfo || "")));
+    const metas = filterAndPaginateMetas(entries, extras);
+    return jsonResponse({ metas }, { cacheControl: `public, max-age=${catalogTtl}` });
+  }
+
+  // 3. My TorBox Sports Library Catalog
+  if (route.kind === "torbox-library") {
+    if (!torboxClient.isConfigured) {
+      return jsonResponse({ metas: [] }, { cacheControl: "no-store" });
+    }
+    const [downloads, allArchive] = await Promise.all([
+      torboxClient.listMyDownloads({ limit: 200 }),
+      loadAllArchiveEvents(store),
+    ]);
+    const entries = downloads
+      .filter((dl) => dl?.id && dl?.name && pickBestVideoFile(dl.files))
+      .map((dl) => buildTorBoxLibraryMeta(dl, matchDownloadToEvent(dl.name, allArchive), { origin, basePath }))
+      .sort((a, b) => String(b.meta.releaseInfo || "").localeCompare(String(a.meta.releaseInfo || "")));
+
+    const metas = filterAndPaginateMetas(entries, extras);
+    return jsonResponse({ metas }, { cacheControl: "public, max-age=120" });
+  }
+
+  // 4. Recent (<30d) Sports Replay Companion Catalogs
+  if (route.kind === "replay") {
+    if (!replayClient) return jsonResponse({ metas: [] }, { cacheControl: "no-store" });
+    const cfg = SPORTS_CONFIG[route.sportKey];
     const [sourceItems, eventBundle] = await Promise.all([
       replayClient.getMovieCatalog(cfg.sourceMovieCatalog),
       store.getEventBundle(route.sportKey),
@@ -109,7 +219,12 @@ async function handleCatalogRequest({ type, catalogId, extras, env, ctx, origin,
     return jsonResponse({ metas }, { cacheControl: `public, max-age=${catalogTtl}` });
   }
 
-  if (type === "series" && cfg.sourceSeriesCatalog) {
+  // 5. Team Series Companion Catalogs
+  if (route.kind === "replay-series") {
+    if (!replayClient) return jsonResponse({ metas: [] }, { cacheControl: "no-store" });
+    const cfg = SPORTS_CONFIG[route.sportKey];
+    if (!cfg?.sourceSeriesCatalog) return jsonResponse({ metas: [] }, { status: 404 });
+
     const [seriesItems, teamBundle] = await Promise.all([
       replayClient.getSeriesCatalog(cfg.sourceSeriesCatalog),
       store.getTeamBundle(route.sportKey),
@@ -128,31 +243,33 @@ async function handleCatalogRequest({ type, catalogId, extras, env, ctx, origin,
 }
 
 async function findMovieSourceAndSport(itemId, replayClient, store) {
-  // Check cached bundles first (fast KV reads)
+  if (!replayClient) return null;
   for (const sportKey of Object.keys(SPORTS_CONFIG)) {
+    const cfg = SPORTS_CONFIG[sportKey];
+    if (!cfg.sourceMovieCatalog) continue;
     const bundle = await store.getEventBundle(sportKey);
     if (bundle[itemId]) {
-      const sourceItems = await replayClient.getMovieCatalog(SPORTS_CONFIG[sportKey].sourceMovieCatalog);
+      const sourceItems = await replayClient.getMovieCatalog(cfg.sourceMovieCatalog);
       const found = sourceItems.find((m) => m.id === itemId);
       if (found) return { sportKey, sourceItem: found, cachedRecord: bundle[itemId] };
     }
   }
 
-  // Not yet in KV — search live Sports Replay catalogs
   for (const sportKey of Object.keys(SPORTS_CONFIG)) {
+    const cfg = SPORTS_CONFIG[sportKey];
+    if (!cfg.sourceMovieCatalog) continue;
     try {
-      const sourceItems = await replayClient.getMovieCatalog(SPORTS_CONFIG[sportKey].sourceMovieCatalog);
+      const sourceItems = await replayClient.getMovieCatalog(cfg.sourceMovieCatalog);
       const found = sourceItems.find((m) => m.id === itemId);
       if (found) {
         const bundle = await store.getEventBundle(sportKey);
         return { sportKey, sourceItem: found, cachedRecord: bundle[itemId] || null };
       }
     } catch {
-      // Continue searching other catalogs
+      // Continue
     }
   }
 
-  // Fallback to Sports Replay's direct meta endpoint
   const direct = await replayClient.getMovieMeta(itemId);
   if (direct) {
     const genreStr = `${(direct.genre || []).join(" ")} ${direct.description || ""} ${direct.name || ""}`.toLowerCase();
@@ -170,12 +287,53 @@ async function findMovieSourceAndSport(itemId, replayClient, store) {
 }
 
 async function handleMetaRequest({ type, itemId, env, ctx, origin, basePath, deps }) {
-  const { replayClient, sportsDbClient, store } = createClients(env, {
+  const { replayClient, sportsDbClient, torboxClient, store } = createClients(env, {
     ...deps,
     maxSubrequests: 6,
   });
   const metaTtl = Math.max(Number(env.META_CACHE_TTL_SECONDS || 900), 60);
 
+  // 1. 12-Month Archive Match Meta (`sportsdb:<idEvent>`)
+  if (type === "movie" && itemId.startsWith("sportsdb:")) {
+    const idEvent = itemId.slice("sportsdb:".length).trim();
+    let found = await findArchiveEventById(store, idEvent);
+    if (!found) {
+      const event = await sportsDbClient.lookupEventById(idEvent);
+      if (!event) return jsonResponse({ meta: null }, { status: 404 });
+      const archiveKey = /fighting|mma|ufc/i.test(event.strSport)
+        ? "ufc"
+        : /basketball/i.test(event.strSport)
+          ? "nba"
+          : /american football/i.test(event.strSport)
+            ? "nfl"
+            : /cricket/i.test(event.strSport)
+              ? "cricket"
+              : /nrl|super league|rugby league/i.test(event.strLeague)
+                ? "rugby-league"
+                : "rugby-union";
+      found = { archiveKey, event };
+    }
+    const { meta } = buildArchiveMatchMeta(found.event, found.archiveKey, { origin, basePath });
+    return jsonResponse({ meta }, { cacheControl: `public, max-age=${metaTtl}` });
+  }
+
+  // 2. My TorBox Library Item Meta (`torbox:<kind>:<id>`)
+  if (type === "movie" && itemId.startsWith("torbox:")) {
+    if (!torboxClient.isConfigured) return jsonResponse({ meta: null }, { status: 404 });
+    const parts = itemId.split(":");
+    const kind = normalizeDownloadKind(parts[1]);
+    const dlId = parts[2];
+    const [downloads, allArchive] = await Promise.all([
+      torboxClient.listMyDownloads({ limit: 250 }),
+      loadAllArchiveEvents(store),
+    ]);
+    const match = downloads.find((d) => String(d.id) === String(dlId) && normalizeDownloadKind(d.download_type) === kind);
+    if (!match) return jsonResponse({ meta: null }, { status: 404 });
+    const { meta } = buildTorBoxLibraryMeta(match, matchDownloadToEvent(match.name, allArchive), { origin, basePath });
+    return jsonResponse({ meta }, { cacheControl: "public, max-age=300" });
+  }
+
+  // 3. Recent Sports Replay Match Meta (`sports-replay:...`)
   if (type === "movie" && itemId.startsWith("sports-replay:")) {
     const located = await findMovieSourceAndSport(itemId, replayClient, store);
     if (!located) return jsonResponse({ meta: null }, { status: 404 });
@@ -199,7 +357,9 @@ async function handleMetaRequest({ type, itemId, env, ctx, origin, basePath, dep
     return jsonResponse({ meta }, { cacheControl: `public, max-age=${metaTtl}` });
   }
 
+  // 4. Team Series Companion Meta (`team.*`)
   if (type === "series" && itemId.startsWith("team.")) {
+    if (!replayClient) return jsonResponse({ meta: null }, { status: 404 });
     const sportKey = sportKeyFromTeamSeriesId(itemId);
     if (!sportKey) return jsonResponse({ meta: null }, { status: 404 });
 
@@ -232,8 +392,134 @@ async function handleMetaRequest({ type, itemId, env, ctx, origin, basePath, dep
   return jsonResponse({ meta: null }, { status: 404 });
 }
 
-async function handlePosterRequest({ request, sportKey, itemId, env, deps }) {
-  if (!SPORTS_CONFIG[sportKey]) return textResponse("Unknown sport", { status: 404 });
+async function handleStreamRequest({ type, itemId, env, origin, basePath, deps }) {
+  if (type !== "movie") return jsonResponse({ streams: [] });
+  const { sportsDbClient, torboxClient, store } = createClients(env, { ...deps, maxSubrequests: 4 });
+
+  // 1. Direct TorBox Library Item (`torbox:<kind>:<id>`)
+  if (itemId.startsWith("torbox:")) {
+    if (!torboxClient.isConfigured) return jsonResponse({ streams: [] });
+    const parts = itemId.split(":");
+    const kind = normalizeDownloadKind(parts[1]);
+    const dlId = parts[2];
+    const downloads = await torboxClient.listMyDownloads({ limit: 250 });
+    const dl = downloads.find((d) => String(d.id) === String(dlId) && normalizeDownloadKind(d.download_type) === kind);
+    if (!dl) return jsonResponse({ streams: [] });
+
+    const cleanOrigin = String(origin || "").replace(/\/+$/, "");
+    const cleanBase = String(basePath || "").replace(/\/+$/, "");
+    const videoFiles = (Array.isArray(dl.files) ? dl.files : [])
+      .filter((f) => /\.(?:mkv|mp4|m4v|ts|mov|avi|webm)$/i.test(f?.short_name || f?.name || "") && !/\bsample\b/i.test(f?.short_name || f?.name || ""))
+      .sort((a, b) => Number(b?.size || 0) - Number(a?.size || 0));
+
+    const streams = videoFiles.map((file) => {
+      const rel = classifyRelease(file.short_name || dl.name);
+      return {
+        name: `☁️ My TorBox\n${[rel.quality || "HD", rel.fps].filter(Boolean).join(" ")}`.trim(),
+        description: `${file.short_name || dl.name}\n${[formatBytes(file.size), rel.broadcaster].filter(Boolean).join(" • ")}`.trim(),
+        url: `${cleanOrigin}${cleanBase}/play/library/${kind}/${encodeURIComponent(String(dl.id))}/${encodeURIComponent(String(file.id))}`,
+        behaviorHints: {
+          bingeGroup: `torbox-item-${dl.id}`,
+          filename: file.short_name || dl.name,
+        },
+      };
+    });
+    return jsonResponse({ streams }, { cacheControl: "public, max-age=120" });
+  }
+
+  // 2. 12-Month Archive Event (`sportsdb:<idEvent>`)
+  if (itemId.startsWith("sportsdb:")) {
+    const idEvent = itemId.slice("sportsdb:".length).trim();
+    let found = await findArchiveEventById(store, idEvent);
+    if (!found) {
+      const event = await sportsDbClient.lookupEventById(idEvent);
+      if (!event) return jsonResponse({ streams: [] });
+      found = { archiveKey: "rugby-union", event };
+    }
+
+    const sportKey = ARCHIVE_SPORTS[found.archiveKey]?.sportKey || "rugby";
+    const queries = buildSearchQueries(found.event, sportKey);
+
+    let myDownloads = [];
+    let searchResults = [];
+    if (torboxClient.isConfigured && queries.length) {
+      const userInfo = await torboxClient.getUserInfo();
+      const includeUsenet = Boolean(userInfo?.usenetEnabled);
+      const [mine, searched] = await Promise.all([
+        torboxClient.searchMyDownloads(queries[0], { limit: 20 }),
+        torboxClient.searchReplays(queries, { includeUsenet }),
+      ]);
+      myDownloads = mine;
+      searchResults = searched;
+    }
+
+    const streams = buildStreamsForEvent({
+      event: found.event,
+      sportKey,
+      myDownloads,
+      searchResults,
+      origin,
+      basePath,
+    });
+    return jsonResponse({ streams }, { cacheControl: "public, max-age=180" });
+  }
+
+  return jsonResponse({ streams: [] });
+}
+
+async function handlePlayRequest({ request, mode, kind, idOrToken, fileId, env, deps }) {
+  const { torboxClient } = createClients(env, deps);
+  if (!torboxClient.isConfigured) {
+    return jsonResponse({ error: "TORBOX_API_KEY secret is not configured." }, { status: 503 });
+  }
+  const userIp = request.headers.get("CF-Connecting-IP") || "";
+
+  if (mode === "library") {
+    const cdnUrl = await torboxClient.requestDownloadUrl(kind, idOrToken, fileId, userIp);
+    if (!cdnUrl) {
+      return jsonResponse({ error: "Could not resolve TorBox download link." }, { status: 502 });
+    }
+    return new Response(null, {
+      status: 302,
+      headers: {
+        Location: cdnUrl,
+        "Cache-Control": "no-store",
+        ...CORS_HEADERS,
+      },
+    });
+  }
+
+  if (mode === "resolve") {
+    const payload = decodePlayToken(idOrToken);
+    if (!payload?.u) {
+      return jsonResponse({ error: "Invalid play token." }, { status: 400 });
+    }
+    const result = payload.k === "usenet"
+      ? await torboxClient.addAndResolveUsenet(payload.u, userIp)
+      : await torboxClient.addAndResolveTorrent(payload.u, userIp);
+
+    if (result.status === "ready" && result.url) {
+      return new Response(null, {
+        status: 302,
+        headers: {
+          Location: result.url,
+          "Cache-Control": "no-store",
+          ...CORS_HEADERS,
+        },
+      });
+    }
+    return jsonResponse(
+      { status: result.status, message: result.message || "Replay queued on TorBox — retry in a moment." },
+      { status: result.status === "queued" ? 202 : 502 },
+    );
+  }
+
+  return textResponse("Not found", { status: 404 });
+}
+
+async function handlePosterRequest({ request, sportKey, itemId, isArchive = false, env, deps }) {
+  const effectiveSport = isArchive ? (ARCHIVE_SPORTS[sportKey]?.sportKey || "rugby") : sportKey;
+  if (!SPORTS_CONFIG[effectiveSport]) return textResponse("Unknown sport", { status: 404 });
 
   const cacheStorage = deps.cacheStorage === undefined
     ? (typeof caches !== "undefined" ? caches.default : null)
@@ -250,30 +536,34 @@ async function handlePosterRequest({ request, sportKey, itemId, env, deps }) {
   }
 
   const { replayClient, store } = createClients(env, { ...deps, maxSubrequests: 4 });
-  const [eventBundle, teamBundle] = await Promise.all([
-    store.getEventBundle(sportKey),
-    store.getTeamBundle(sportKey),
-  ]);
-  const event = eventBundle[itemId]?.event || null;
-
+  let event = null;
   let sourceItem = null;
-  if (!event) {
-    try {
-      const catalog = await replayClient.getMovieCatalog(SPORTS_CONFIG[sportKey].sourceMovieCatalog);
-      sourceItem = catalog.find((m) => m.id === itemId) || null;
-    } catch {
-      sourceItem = null;
+
+  if (isArchive) {
+    const bundle = await store.getArchiveBundle(sportKey);
+    event = bundle[itemId]?.event || null;
+  } else {
+    const eventBundle = await store.getEventBundle(effectiveSport);
+    event = eventBundle[itemId]?.event || null;
+    if (!event && replayClient && SPORTS_CONFIG[effectiveSport]?.sourceMovieCatalog) {
+      try {
+        const catalog = await replayClient.getMovieCatalog(SPORTS_CONFIG[effectiveSport].sourceMovieCatalog);
+        sourceItem = catalog.find((m) => m.id === itemId) || null;
+      } catch {
+        sourceItem = null;
+      }
     }
   }
 
-  const parsed = parseMatchItem(sourceItem || { id: itemId, name: event?.strEvent || "" }, sportKey);
+  const teamBundle = await store.getTeamBundle(effectiveSport);
+  const parsed = parseMatchItem(sourceItem || { id: itemId, name: event?.strEvent || "" }, effectiveSport);
   const homeTeam = event?.strHomeTeam || parsed.homeTeam;
   const awayTeam = event?.strAwayTeam || parsed.awayTeam;
-  const competition = displayCompetitionName(sportKey, event?.strLeague, sourceItem?.name || event?.strEvent || "");
+  const competition = displayCompetitionName(effectiveSport, event?.strLeague, sourceItem?.name || event?.strEvent || "");
   const date = event?.dateEvent || parsed.date || "";
 
-  const homeBadgeUrl = event?.strHomeTeamBadge || findTeamInBundle(teamBundle, homeTeam, sportKey)?.strBadge || "";
-  const awayBadgeUrl = event?.strAwayTeamBadge || findTeamInBundle(teamBundle, awayTeam, sportKey)?.strBadge || "";
+  const homeBadgeUrl = event?.strHomeTeamBadge || findTeamInBundle(teamBundle, homeTeam, effectiveSport)?.strBadge || "";
+  const awayBadgeUrl = event?.strAwayTeamBadge || findTeamInBundle(teamBundle, awayTeam, effectiveSport)?.strBadge || "";
   const leagueBadgeUrl = event?.strLeagueBadge || "";
 
   const fetchImpl = deps.fetchImpl || fetch;
@@ -284,7 +574,7 @@ async function handlePosterRequest({ request, sportKey, itemId, env, deps }) {
   ]);
 
   const svg = buildMatchPosterSvg({
-    sportKey,
+    sportKey: effectiveSport,
     competition,
     homeTeam,
     awayTeam,
@@ -313,21 +603,41 @@ async function handlePosterRequest({ request, sportKey, itemId, env, deps }) {
   return response;
 }
 
-async function handleHealthRequest(env) {
-  const store = new KvBundleStore(env.SPORTSDB_CACHE);
+async function handleHealthRequest(env, deps = {}) {
+  const { torboxClient, store } = createClients(env, deps);
+  const torboxUser = torboxClient.isConfigured ? await torboxClient.getUserInfo().catch(() => null) : null;
+
   const summary = {
     ok: true,
-    configured: Boolean(env.SPORTS_REPLAY_MANIFEST),
-    usingCustomSportsDbKey: Boolean(env.SPORTSDB_API_KEY && env.SPORTSDB_API_KEY !== "123"),
-    sports: {},
+    version: "2.0.0",
+    configured: {
+      sportsReplay: Boolean(env.SPORTS_REPLAY_MANIFEST),
+      torbox: torboxClient.isConfigured,
+      customSportsDbKey: Boolean(env.SPORTSDB_API_KEY && env.SPORTSDB_API_KEY !== "123"),
+    },
+    torbox: torboxUser
+      ? { planName: torboxUser.planName, usenetEnabled: torboxUser.usenetEnabled }
+      : { planName: torboxClient.isConfigured ? "Unknown" : "Not configured", usenetEnabled: false },
+    archive12m: {},
+    sportsReplayCache: {},
   };
 
-  for (const sportKey of Object.keys(SPORTS_CONFIG)) {
+  for (const archiveKey of ARCHIVE_KEYS) {
+    const bundle = await store.getArchiveBundle(archiveKey);
+    const vals = Object.values(bundle || {});
+    summary.archive12m[archiveKey] = {
+      events: vals.length,
+      withThumb: vals.filter((r) => r?.event?.strThumb).length,
+      withHighlights: vals.filter((r) => extractYoutubeId(r?.event?.strVideo)).length,
+    };
+  }
+
+  for (const sportKey of ["rugby", "basketball", "football", "mma"]) {
     const events = await store.getEventBundle(sportKey);
     const teams = await store.getTeamBundle(sportKey);
     const eventVals = Object.values(events);
     const teamVals = Object.values(teams);
-    summary.sports[sportKey] = {
+    summary.sportsReplayCache[sportKey] = {
       cachedEvents: eventVals.length,
       matchedEvents: eventVals.filter((r) => r?.status === "matched").length,
       eventsWithThumb: eventVals.filter((r) => r?.event?.strThumb).length,
@@ -355,11 +665,14 @@ export async function handleFetch(request, env, ctx, deps = {}) {
 
   try {
     if (path === "/" || path === "/manifest.json") {
-      return jsonResponse(buildManifest(), { cacheControl: "public, max-age=3600" });
+      return jsonResponse(
+        buildManifest({ torboxEnabled: Boolean(env.TORBOX_API_KEY) }),
+        { cacheControl: "public, max-age=3600" },
+      );
     }
 
     if (path === "/health") {
-      return await handleHealthRequest(env);
+      return await handleHealthRequest(env, deps);
     }
 
     if (path === "/sync") {
@@ -367,11 +680,14 @@ export async function handleFetch(request, env, ctx, deps = {}) {
       return jsonResponse({ ok: true, stats }, { cacheControl: "no-store" });
     }
 
-    if (!env.SPORTS_REPLAY_MANIFEST) {
-      return jsonResponse(
-        { error: "SPORTS_REPLAY_MANIFEST secret is not configured on this Worker." },
-        { status: 503 },
-      );
+    if (path === "/sync-archive") {
+      const { sportsDbClient, store } = createClients(env, {
+        ...deps,
+        maxSubrequests: Number(env.SYNC_MAX_LOOKUPS_PER_RUN || 18),
+        minIntervalMs: env.SPORTSDB_API_KEY && env.SPORTSDB_API_KEY !== "123" ? 650 : 2200,
+      });
+      const stats = await syncArchiveCatalogs({ sportsDbClient, store });
+      return jsonResponse({ ok: true, stats }, { cacheControl: "no-store" });
     }
 
     // /catalog/:type/:id.json or /catalog/:type/:id/:extra.json
@@ -382,7 +698,6 @@ export async function handleFetch(request, env, ctx, deps = {}) {
         catalogId: decodeURIComponent(catalogMatch[2]),
         extras: parseExtraSegment(catalogMatch[3] ? decodeURIComponent(catalogMatch[3]) : ""),
         env,
-        ctx,
         origin,
         basePath,
         deps,
@@ -403,6 +718,59 @@ export async function handleFetch(request, env, ctx, deps = {}) {
       });
     }
 
+    // /stream/:type/:id.json
+    const streamMatch = path.match(/^\/stream\/(movie|series)\/(.+)\.json$/);
+    if (streamMatch) {
+      return await handleStreamRequest({
+        type: streamMatch[1],
+        itemId: decodeURIComponent(streamMatch[2]),
+        env,
+        origin,
+        basePath,
+        deps,
+      });
+    }
+
+    // /play/library/:kind/:id/:fileId
+    const playLibMatch = path.match(/^\/play\/library\/([a-z]+)\/([^/]+)\/([^/]+)$/i);
+    if (playLibMatch) {
+      return await handlePlayRequest({
+        request,
+        mode: "library",
+        kind: decodeURIComponent(playLibMatch[1]),
+        idOrToken: decodeURIComponent(playLibMatch[2]),
+        fileId: decodeURIComponent(playLibMatch[3]),
+        env,
+        deps,
+      });
+    }
+
+    // /play/resolve/:kind/:token
+    const playResolveMatch = path.match(/^\/play\/resolve\/([a-z]+)\/([^/]+)$/i);
+    if (playResolveMatch) {
+      return await handlePlayRequest({
+        request,
+        mode: "resolve",
+        kind: decodeURIComponent(playResolveMatch[1]),
+        idOrToken: decodeURIComponent(playResolveMatch[2]),
+        env,
+        deps,
+      });
+    }
+
+    // /poster/archive/:archiveKey/:idEvent.svg
+    const archivePosterMatch = path.match(/^\/poster\/archive\/([a-z-]+)\/(.+)\.svg$/i);
+    if (archivePosterMatch) {
+      return await handlePosterRequest({
+        request,
+        sportKey: archivePosterMatch[1].toLowerCase(),
+        itemId: decodeURIComponent(archivePosterMatch[2]),
+        isArchive: true,
+        env,
+        deps,
+      });
+    }
+
     // /poster/:sport/:id.svg
     const posterMatch = path.match(/^\/poster\/([a-z]+)\/(.+)\.svg$/i);
     if (posterMatch) {
@@ -410,6 +778,7 @@ export async function handleFetch(request, env, ctx, deps = {}) {
         request,
         sportKey: posterMatch[1].toLowerCase(),
         itemId: decodeURIComponent(posterMatch[2]),
+        isArchive: false,
         env,
         deps,
       });
@@ -423,11 +792,7 @@ export async function handleFetch(request, env, ctx, deps = {}) {
 }
 
 export async function handleScheduled(_event, env, _ctx, deps = {}) {
-  if (!env.SPORTS_REPLAY_MANIFEST) {
-    console.warn("Skipping scheduled sync: SPORTS_REPLAY_MANIFEST is not configured.");
-    return null;
-  }
-  const maxSubrequests = Math.max(Number(env.SYNC_MAX_LOOKUPS_PER_RUN || 16), 4);
+  const maxSubrequests = Math.max(Number(deps.maxSubrequests || env.SYNC_MAX_LOOKUPS_PER_RUN || 16), 4);
   const defaultInterval = deps.minIntervalMs !== undefined
     ? deps.minIntervalMs
     : Number(env.SPORTSDB_MIN_INTERVAL_MS ?? (env.SPORTSDB_API_KEY && env.SPORTSDB_API_KEY !== "123" ? 650 : 2200));
@@ -436,9 +801,20 @@ export async function handleScheduled(_event, env, _ctx, deps = {}) {
     maxSubrequests,
     minIntervalMs: defaultInterval,
   });
-  const stats = await runScheduledSync({ replayClient, sportsDbClient, store });
-  console.log("Scheduled SportsDB sync complete:", JSON.stringify(stats));
-  return stats;
+
+  const replayStats = replayClient
+    ? await runScheduledSync({ replayClient, sportsDbClient, store })
+    : null;
+  const archiveStats = sportsDbClient.hasBudget(1)
+    ? await syncArchiveCatalogs({ sportsDbClient, store })
+    : null;
+
+  const combined = {
+    ...(replayStats || {}),
+    archive: archiveStats,
+  };
+  console.log("Scheduled SportsDB sync complete:", JSON.stringify(combined));
+  return combined;
 }
 
 export default {

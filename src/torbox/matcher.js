@@ -1,0 +1,275 @@
+import { normalizeKey, significantTokens } from "../sportsdb/aliases.js";
+import { pickBestVideoFile } from "./client.js";
+
+export function extractYoutubeId(url = "") {
+  const str = String(url || "").trim();
+  if (!str) return "";
+  const match = str.match(/(?:youtube\.com\/watch\?[^#]*\bv=|youtu\.be\/|youtube\.com\/embed\/)([A-Za-z0-9_-]{11})/i);
+  return match ? match[1] : "";
+}
+
+export function formatBytes(bytes = 0) {
+  const n = Number(bytes || 0);
+  if (!Number.isFinite(n) || n <= 0) return "";
+  if (n >= 1024 ** 3) return `${(n / 1024 ** 3).toFixed(1)} GB`;
+  if (n >= 1024 ** 2) return `${Math.round(n / 1024 ** 2)} MB`;
+  return `${Math.round(n / 1024)} KB`;
+}
+
+export function classifyRelease(title = "") {
+  const raw = String(title || "");
+  let replayType = "full";
+  if (/\b(?:condensed|game[\s._-]+in[\s._-]+40|mini[\s._-]*match|extended[\s._-]+highlights?)\b/i.test(raw)) {
+    replayType = "condensed";
+  } else if (/\b(?:highlights?|recap|post[\s._-]*fight|weigh[\s._-]*in|press[\s._-]*conference)\b/i.test(raw)) {
+    replayType = "highlights";
+  }
+
+  let quality = "";
+  if (/\b(?:2160p|4k|uhd)\b/i.test(raw)) quality = "4K";
+  else if (/\b1080[pi]\b/i.test(raw)) quality = "1080p";
+  else if (/\b720p\b/i.test(raw)) quality = "720p";
+  else if (/\b(?:480p|540p|576p|sd)\b/i.test(raw)) quality = "SD";
+
+  const fpsMatch = raw.match(/\b(50|60)\s*fps\b/i);
+  const fps = fpsMatch ? `${fpsMatch[1]}fps` : "";
+
+  const broadcasterMatch = raw.match(/\b(Sky[\s._-]*Sports|TNT[\s._-]*Sports|Stan[\s._-]*Sport|Fox[\s._-]*League|Fox[\s._-]*Sports|ESPN\+?|Canal\+?|Premier[\s._-]*Sports|UFC[\s._-]*Fight[\s._-]*Pass|NFL[\s._-]*Network|NBA[\s._-]*TV|Kay[o0])\b/i);
+  const broadcaster = broadcasterMatch ? broadcasterMatch[1].replace(/[._]+/g, " ").trim() : "";
+
+  return { replayType, quality, fps, broadcaster };
+}
+
+export function buildSearchQueries(event, sportKey = "rugby") {
+  if (!event) return [];
+  const year = String(event.dateEvent || "").slice(0, 4);
+  const date = String(event.dateEvent || "").slice(0, 10);
+  const home = String(event.strHomeTeam || "").replace(/\s+(?:Rugby(?:\s+League)?)$/i, "").trim();
+  const away = String(event.strAwayTeam || "").replace(/\s+(?:Rugby(?:\s+League)?)$/i, "").trim();
+  const evName = String(event.strEvent || "").trim();
+
+  const queries = [];
+  const add = (q) => {
+    const clean = String(q || "").replace(/\s+/g, " ").trim();
+    if (clean && !queries.some((x) => x.toLowerCase() === clean.toLowerCase())) {
+      queries.push(clean);
+    }
+  };
+
+  if (sportKey === "mma") {
+    // e.g. "UFC 325 Volkanovski vs Lopes 2" -> "UFC 325" + full event title
+    const numbered = evName.match(/^(UFC\s+\d{2,4})/i);
+    if (numbered) add(numbered[1]);
+    const fightNight = evName.match(/^(UFC\s+Fight\s+Night(?:\s+\d+)?)\s+(.+)$/i);
+    if (fightNight) {
+      const surname = fightNight[2].split(/\s+vs\.?\s+/i)[0]?.trim();
+      add(`UFC Fight Night ${surname}`);
+    }
+    add(evName);
+  } else if (home && away) {
+    if (sportKey === "basketball") {
+      add(`NBA ${away} ${home} ${date}`);
+      add(`${away} ${home} ${year}`);
+    } else if (sportKey === "football") {
+      add(`NFL ${away} ${home} ${year}`);
+      add(`${away} ${home} ${year}`);
+    } else if (sportKey === "cricket") {
+      add(`${home} ${away} ${year}`);
+      add(`${event.strLeague || ""} ${home} ${away} ${year}`);
+    } else {
+      // Rugby Union / Rugby League
+      add(`${home} ${away} ${year}`);
+      add(`${event.strLeague || "Rugby"} ${home} ${away} ${year}`);
+    }
+  } else if (evName) {
+    add(`${evName} ${year}`);
+  }
+
+  return queries;
+}
+
+export function scoreReleaseMatch(releaseTitle, event, sportKey = "rugby") {
+  if (!releaseTitle || !event) return 0;
+  const normRelease = normalizeKey(releaseTitle);
+  if (!normRelease) return 0;
+
+  const year = String(event.dateEvent || "").slice(0, 4);
+  const date = String(event.dateEvent || "").slice(0, 10);
+
+  if (sportKey === "mma") {
+    const numbered = String(event.strEvent || "").match(/\b(ufc\s+\d{2,4})\b/i);
+    if (numbered && normRelease.includes(normalizeKey(numbered[1]))) return 0.95;
+    const tokens = significantTokens(event.strEvent, "mma");
+    if (!tokens.size) return 0;
+    const hits = [...tokens].filter((t) => normRelease.includes(t)).length;
+    const score = hits / tokens.size;
+    return score >= 0.45 ? score : 0;
+  }
+
+  const homeTokens = significantTokens(event.strHomeTeam || "", sportKey);
+  const awayTokens = significantTokens(event.strAwayTeam || "", sportKey);
+  if (!homeTokens.size || !awayTokens.size) {
+    const evTokens = significantTokens(event.strEvent || "", sportKey);
+    if (!evTokens.size) return 0;
+    const hits = [...evTokens].filter((t) => normRelease.includes(t)).length;
+    return hits / evTokens.size;
+  }
+
+  const homeHit = [...homeTokens].some((t) => normRelease.includes(t));
+  const awayHit = [...awayTokens].some((t) => normRelease.includes(t));
+  if (!homeHit || !awayHit) return 0;
+
+  let score = 0.72;
+  if (date && releaseTitle.includes(date)) score += 0.2;
+  else if (year && normRelease.includes(year)) score += 0.12;
+  return Math.min(score, 1);
+}
+
+export function encodePlayToken(payloadObj) {
+  const json = JSON.stringify(payloadObj);
+  const bytes = new TextEncoder().encode(json);
+  let binary = "";
+  for (const b of bytes) binary += String.fromCharCode(b);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+export function decodePlayToken(token = "") {
+  try {
+    const padded = String(token || "").replace(/-/g, "+").replace(/_/g, "/");
+    const pad = padded.length % 4 ? "=".repeat(4 - (padded.length % 4)) : "";
+    const binary = atob(padded + pad);
+    const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
+    return JSON.parse(new TextDecoder().decode(bytes));
+  } catch {
+    return null;
+  }
+}
+
+function replayTypeLabel(replayType) {
+  if (replayType === "condensed") return "⚡ Condensed";
+  if (replayType === "highlights") return "🎞️ Highlights";
+  return "🎬 Full Match";
+}
+
+function rankWeight(item) {
+  let score = 0;
+  if (item.sourceTier === "library") score += 1000;
+  else if (item.cached) score += 600;
+  else if (item.kind === "usenet") score += 450;
+  else score += 200;
+
+  if (item.meta.replayType === "full") score += 80;
+  else if (item.meta.replayType === "condensed") score += 60;
+  else score += 20;
+
+  if (item.meta.quality === "4K") score += 40;
+  else if (item.meta.quality === "1080p") score += 30;
+  else if (item.meta.quality === "720p") score += 15;
+
+  score += Math.min(Number(item.seeders || 0), 50);
+  return score;
+}
+
+export function buildStreamsForEvent({
+  event,
+  sportKey = "rugby",
+  myDownloads = [],
+  searchResults = [],
+  origin = "",
+  basePath = "",
+} = {}) {
+  const cleanOrigin = String(origin || "").replace(/\/+$/, "");
+  const cleanBase = String(basePath || "").replace(/\/+$/, "");
+  const candidates = [];
+
+  // 1. Matches already inside user's own TorBox library (instant 1-click play)
+  for (const dl of myDownloads) {
+    if (!dl?.id || !dl?.name) continue;
+    const matchScore = scoreReleaseMatch(dl.name, event, sportKey);
+    if (matchScore < 0.45) continue;
+    const videoFile = pickBestVideoFile(dl.files);
+    if (!videoFile) continue;
+
+    const meta = classifyRelease(videoFile.short_name || dl.name);
+    const kind = dl.download_type === "usenet" ? "usenet" : dl.download_type === "webdl" ? "webdl" : "torrents";
+    candidates.push({
+      sourceTier: "library",
+      kind,
+      cached: true,
+      seeders: 999,
+      meta,
+      stream: {
+        name: `☁️ My TorBox\n${[meta.quality || "HD", meta.fps].filter(Boolean).join(" ")}`.trim(),
+        description: [
+          `${replayTypeLabel(meta.replayType)} • Instant from your TorBox library`,
+          videoFile.short_name || dl.name,
+          [formatBytes(videoFile.size || dl.size), meta.broadcaster].filter(Boolean).join(" • "),
+        ].filter(Boolean).join("\n"),
+        url: `${cleanOrigin}${cleanBase}/play/library/${kind}/${encodeURIComponent(String(dl.id))}/${encodeURIComponent(String(videoFile.id))}`,
+        behaviorHints: {
+          bingeGroup: `torbox-lib-${sportKey}`,
+          filename: videoFile.short_name || dl.name,
+        },
+      },
+    });
+  }
+
+  // 2. Results from TorBox Search API (Torznab + Usenet Newznab on Pro + custom indexers)
+  for (const res of searchResults) {
+    const matchScore = scoreReleaseMatch(res.title, event, sportKey);
+    if (matchScore < 0.45) continue;
+    const meta = classifyRelease(res.title);
+
+    const badge = res.cached
+      ? (res.kind === "usenet" ? "⚡ TorBox Usenet" : "⚡ TorBox Cached")
+      : (res.kind === "usenet" ? "📰 TorBox Usenet" : "⬇️ TorBox Torrent");
+
+    const token = encodePlayToken({
+      k: res.kind,
+      u: res.downloadUrl,
+      h: res.infoHash || "",
+    });
+
+    candidates.push({
+      sourceTier: "search",
+      kind: res.kind,
+      cached: Boolean(res.cached),
+      seeders: res.seeders || 0,
+      meta,
+      stream: {
+        name: `${badge}\n${[meta.quality || "HD", meta.fps].filter(Boolean).join(" ")}`.trim(),
+        description: [
+          `${replayTypeLabel(meta.replayType)} • ${res.sourceName}`,
+          res.title,
+          [
+            formatBytes(res.size),
+            meta.broadcaster,
+            res.kind === "torrent" && res.seeders ? `👤 ${res.seeders} seeders` : "",
+          ].filter(Boolean).join(" • "),
+        ].filter(Boolean).join("\n"),
+        url: `${cleanOrigin}${cleanBase}/play/resolve/${res.kind}/${token}`,
+        behaviorHints: {
+          bingeGroup: `torbox-search-${sportKey}-${meta.replayType}`,
+        },
+      },
+    });
+  }
+
+  const ranked = candidates
+    .sort((a, b) => rankWeight(b) - rankWeight(a))
+    .slice(0, 15)
+    .map((c) => c.stream);
+
+  // 3. Official YouTube Highlights from TheSportsDB (when available)
+  const ytId = extractYoutubeId(event?.strVideo);
+  if (ytId) {
+    ranked.push({
+      name: "🎬 Official Highlights\nYouTube",
+      description: `Official match highlights for ${event.strEvent || "this event"} (via TheSportsDB).`,
+      ytId,
+      behaviorHints: { bingeGroup: "sportsdb-highlights" },
+    });
+  }
+
+  return ranked;
+}
