@@ -394,3 +394,159 @@ test("refreshRecentArtwork upgrades the last 30 days only: stand-ins relinked, l
   assert.equal(union["2700001"].event.strEvent, "Sale Sharks vs Exeter Chiefs");
   assert.ok(union["r24-old-2026-09-01"], "older than 30 days is left alone");
 });
+
+test("per-genre selection: newest N playable games per league, skipping ones that already have posters", async () => {
+  const { findRecordsNeedingArtwork, recentGamesPerLeague } = await import("../src/rugby24/backfill.js");
+  const union = {};
+  const add = (id, league, date, thumb) => {
+    union[id] = { event: { idEvent: id, strLeague: league, dateEvent: date, strHomeTeam: "A", strAwayTeam: "B", strThumb: thumb }, streams: [{ kind: "okru", videoId: "1234567" }] };
+  };
+  // Super Rugby: 4 games, newest has a poster
+  add("100", "Super Rugby", "2026-06-12", "https://t/1.jpg");
+  add("r24-sr-2", "Super Rugby", "2026-06-05", "");
+  add("r24-sr-3", "Super Rugby", "2026-05-29", "");
+  add("r24-sr-4", "Super Rugby", "2026-05-22", "");
+  // Top 14 (SportsDB name): 1 linked game without thumbnail
+  add("200", "French Top 14", "2026-11-28", "");
+  // Not playable: ignored
+  union["r24-noplay"] = { event: { idEvent: "r24-noplay", strLeague: "Super Rugby", dateEvent: "2026-06-13" } };
+
+  const bundles = { "rugby-union": union, "rugby-league": {} };
+  const groups = recentGamesPerLeague(bundles, 3);
+  const sr = groups.find((g) => g.league === "Super Rugby");
+  assert.deepEqual(sr.games.map((g) => g.id), ["100", "r24-sr-2", "r24-sr-3"]);
+  assert.ok(groups.some((g) => g.league === "Top 14"));
+
+  const todo = findRecordsNeedingArtwork(bundles, 0, NOW, { perLeagueRecent: 3 }).map((x) => x.id).sort();
+  assert.deepEqual(todo, ["200", "r24-sr-2", "r24-sr-3"]);
+  assert.deepEqual(findRecordsNeedingArtwork(bundles, 0, NOW).map((x) => x.id), []);
+});
+
+test("teamsAgree needs BOTH teams and the same men/women side", async () => {
+  const { teamsAgree } = await import("../src/sportsdb/client.js");
+  const ev = (h, a, extra = {}) => ({ strHomeTeam: h, strAwayTeam: a, strEvent: `${h} vs ${a}`, ...extra });
+  const m = (h, a, extra = {}) => ({ sportKey: "rugby", homeTeam: h, awayTeam: a, cleanTitle: `${h} vs ${a}`, ...extra });
+  // genuine links with different spellings still pass
+  assert.ok(teamsAgree(m("Toulon", "Pau"), ev("RC Toulonnais", "Section Paloise")));
+  assert.ok(teamsAgree(m("Wigan Warriors", "Hull Kr"), ev("Wigan Warriors", "Hull Kingston Rovers")));
+  assert.ok(teamsAgree(m("Western Force", "Waratahs"), ev("Western Force", "New South Wales Waratahs")));
+  assert.ok(teamsAgree(m("Bath", "Exeter Chiefs"), ev("Exeter Chiefs", "Bath Rugby"))); // reversed order
+  // only one team matches -> rejected
+  assert.ok(!teamsAgree(m("Penrith Panthers", "Canterbury Bulldogs"), ev("Penrith Panthers", "Wests Tigers")));
+  assert.ok(!teamsAgree(m("England", "Tonga"), ev("Tonga Rugby League", "Lebanon Rugby League")));
+  // men vs women -> rejected
+  assert.ok(!teamsAgree(m("Brisbane Broncos", "Newcastle Knights"), ev("Brisbane Broncos Women", "Newcastle Knights Women")));
+  assert.ok(!teamsAgree(m("Australia Women", "Fiji Women"), ev("Australia Rugby", "Fiji Rugby")));
+  // union vs league, when known
+  assert.ok(!teamsAgree(m("England", "France", { isRugbyLeague: false }), ev("England Rugby League", "France Rugby League")));
+  assert.ok(teamsAgree(m("England", "France", { isRugbyLeague: true }), ev("England Rugby League", "France Rugby League")));
+});
+
+test("parseRugby24Url drops AFL and files NPC / Currie Cup / Super League games by their clubs", () => {
+  const p = (slug) => parseRugby24Url(`https://rugby24.net/${slug}`);
+  assert.ok(p("fremantle-dockers-v-brisbane-lions-full-match-replay-26-september-2026").isJunk);
+  assert.ok(p("sydney-swans-v-adelaide-crows-full-match-replay-afl-17-july-2026").isJunk);
+  const npc = p("canterbury-v-waikato-full-match-replay-11-october-2026");
+  assert.equal(npc.league, "NPC");
+  const npc2 = p("national-championship-southland-v-bay-of-plenty-full-match-replay-6-november-2026");
+  assert.equal(npc2.homeTeam, "Southland");
+  assert.equal(npc2.league, "NPC");
+  // Currie Cup is not imported
+  assert.ok(p("griquas-v-pumas-full-match-replay-12-september-2026").isJunk);
+  assert.ok(p("currie-cup-western-province-v-bulls-full-match-replay-final-4-november-2026").isJunk);
+  assert.ok(p("bulls-v-stormers-full-match-replay-21-august-2026").isJunk); // SA derby in Currie Cup season
+  assert.ok(!p("bulls-v-stormers-full-match-replay-urc-21-december-2026").isJunk);
+  assert.ok(!p("sharks-v-bulls-full-match-replay-28-november-2026").isJunk); // URC season
+  const sl = p("wigan-warriors-v-hull-kr-full-match-replay-30-may-2026");
+  assert.equal(sl.archiveKey, "rugby-league");
+  assert.equal(sl.league, "Super League");
+  const w = p("australia-v-fiji-womens-full-match-replay-rugby-league-pacific-championships-8-november-2026");
+  assert.equal(w.homeTeam, "Australia Women");
+  assert.equal(w.awayTeam, "Fiji Women");
+  assert.equal(p("brive-v-colomiers-pro-d2-rugby-full-match-replay-24-september-2026").awayTeam, "Colomiers");
+});
+
+test("repairMismatchedLinks moves wrongly linked OK.ru streams back to stand-ins and drops AFL", async () => {
+  const { repairMismatchedLinks } = await import("../src/rugby24/backfill.js");
+  const page = (slug) => `https://rugby24.net/${slug}`;
+  const kv = createMockKv({
+    "archive:rugby-league": {
+      "999": {
+        status: "matched",
+        schemaVersion: 1,
+        event: { idEvent: "999", strEvent: "Penrith Panthers vs Wests Tigers", strHomeTeam: "Penrith Panthers", strAwayTeam: "Wests Tigers", dateEvent: "2026-09-06", strThumb: "t.jpg" },
+        streams: [
+          { kind: "okru", videoId: "111111", pageUrl: page("penrith-panthers-v-wests-tigers-full-match-replay-nrl-6-september-2026") },
+          { kind: "okru", videoId: "222222", pageUrl: page("penrith-panthers-v-canterbury-bulldogs-full-match-replay-nrl-6-september-2026") },
+        ],
+      },
+    },
+    "archive:rugby-union": {
+      "888": {
+        status: "matched",
+        schemaVersion: 1,
+        event: { idEvent: "888", strEvent: "England Rugby vs Australia Rugby", strHomeTeam: "England Rugby", strAwayTeam: "Australia Rugby", dateEvent: "2026-11-08" },
+        streams: [{ kind: "okru", videoId: "333333", pageUrl: page("australia-v-fiji-womens-full-match-replay-wxv-8-november-2026") }],
+      },
+      "r24-sydney-swans-brisbane-lions-2026-09-05": {
+        status: "matched",
+        schemaVersion: 1,
+        event: { idEvent: "r24-sydney-swans-brisbane-lions-2026-09-05", strHomeTeam: "Sydney Swans", strAwayTeam: "Brisbane Lions", dateEvent: "2026-09-05" },
+        streams: [{ kind: "okru", videoId: "444444", pageUrl: page("sydney-swans-v-brisbane-lions-full-match-replay-5-september-2026") }],
+      },
+    },
+  });
+  const store = new KvBundleStore(kv);
+  const res = await repairMismatchedLinks(store, "2026-12-10T00:00:00Z");
+  assert.equal(res.unlinked, 2);
+  const { refileRugby24Stubs } = await import("../src/rugby24/backfill.js");
+  await refileRugby24Stubs(store, "2026-12-10T00:00:00Z");
+  await store.flush();
+  const league = kv.dump()["archive:rugby-league"];
+  const union = kv.dump()["archive:rugby-union"];
+  assert.deepEqual(league["999"].streams.map((s) => s.videoId), ["111111"]);
+  assert.ok(league["r24-penrith-panthers-canterbury-bulldogs-2026-09-06"]);
+  assert.ok(!union["888"]); // its only stream was the wrong match
+  assert.ok(union["r24-australia-women-fiji-women-2026-11-08"]);
+  assert.ok(!union["r24-sydney-swans-brisbane-lions-2026-09-05"]); // AFL removed
+});
+
+test("Usenet stand-ins: renamed from their own title, and folded into the real game when dated a few days late", async () => {
+  const { refileRugby24Stubs, mergeUsenetDuplicates } = await import("../src/rugby24/backfill.js");
+  const rec = (event, streams) => ({ status: "matched", schemaVersion: 1, event, streams });
+  const kv = createMockKv({
+    "archive:rugby-league": {
+      "2600100": rec(
+        { idEvent: "2600100", strEvent: "Canterbury Bulldogs vs Brisbane Broncos", strHomeTeam: "Canterbury Bulldogs", strAwayTeam: "Brisbane Broncos", dateEvent: "2026-09-03", strThumb: "t.jpg" },
+        [{ kind: "okru", videoId: "555555", pageUrl: "https://rugby24.net/canterbury-bulldogs-v-brisbane-broncos-full-match-replay-nrl-3-september-2026" }],
+      ),
+      "nzb-rugby-league-canterbury-bulldogs-brisbane-broncos-2026-09-06": rec(
+        { idEvent: "nzb-rugby-league-canterbury-bulldogs-brisbane-broncos-2026-09-06", strEvent: "Canterbury Bulldogs vs Brisbane Broncos", strHomeTeam: "Canterbury Bulldogs", strAwayTeam: "Brisbane Broncos", dateEvent: "2026-09-06" },
+        [{ kind: "usenet", title: "NRL.2026.Bulldogs.v.Broncos.1080p" }],
+      ),
+    },
+    "archive:rugby-union": {
+      "nzb-rugby-union-national-championship-southland-bay-of-plenty-2026-11-06": rec(
+        { idEvent: "nzb-rugby-union-national-championship-southland-bay-of-plenty-2026-11-06", strEvent: "National Championship Southland vs Bay Of Plenty", strHomeTeam: "National Championship Southland", strAwayTeam: "Bay Of Plenty", dateEvent: "2026-11-06", strLeague: "Rugby Union" },
+        [{ kind: "usenet", title: "NPC.Southland.v.Bay.of.Plenty" }],
+      ),
+    },
+  });
+  const store = new KvBundleStore(kv);
+  await refileRugby24Stubs(store, "2026-12-10T00:00:00Z");
+  assert.equal(await mergeUsenetDuplicates(store, "2026-12-10T00:00:00Z"), 1);
+  await store.flush();
+  const league = kv.dump()["archive:rugby-league"];
+  assert.deepEqual(Object.keys(league), ["2600100"]);
+  assert.deepEqual(league["2600100"].streams.map((s) => s.kind), ["okru", "usenet"]);
+  const npc = kv.dump()["archive:rugby-union"]["r24-southland-bay-of-plenty-2026-11-06"];
+  assert.equal(npc.event.strHomeTeam, "Southland");
+  assert.equal(npc.event.strLeague, "NPC");
+});
+
+test("Hong Kong China and PM's XIII parse cleanly", () => {
+  const hk = parseRugby24Url("https://rugby24.net/hong-kong-china-v-tonga-full-match-replay-21-november-2026");
+  assert.equal(hk.homeTeam, "Hong Kong");
+  const pm = parseRugby24Url("https://rugby24.net/papua-new-guinea-v-australia-prime-ministers-xiii-full-match-replay-3-october-2026");
+  assert.equal(pm.archiveKey, "rugby-league");
+});

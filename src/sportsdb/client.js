@@ -32,6 +32,44 @@ export function sportMatches(sportKey, candidateSport) {
   return actual === expected;
 }
 
+const WOMEN_RE = /\b(?:women'?s?|womens|wxv|w6n|nrlw|ladies|female|aupiki)\b/i;
+const AGE_GRADE_RE = /\bu ?(?:18|19|20|21)\b|\bunder ?(?:18|19|20|21)\b/i;
+const RUGBY_LEAGUE_EVENT_RE = /\brugby league\b|\bnrlw?\b|\bsuper league\b|\bstate of origin\b/i;
+
+/** "women" / "men" from free text (titles, team names, league names). */
+export function isWomenText(text = "") {
+  return WOMEN_RE.test(String(text || ""));
+}
+
+/**
+ * Strict fixture check used before attaching a stream to a TheSportsDB event: BOTH teams must match
+ * (each >= 0.5, in either home/away order), and men vs women, senior vs U20, and (when known) union
+ * vs league must agree. Prevents "Penrith v Canterbury" linking to "Penrith v Wests Tigers".
+ */
+export function teamsAgree(parsedMatch = {}, event = {}) {
+  const sportKey = parsedMatch.sportKey || "rugby";
+  const evHome = event.strHomeTeam || "";
+  const evAway = event.strAwayTeam || "";
+  if (!parsedMatch.homeTeam || !parsedMatch.awayTeam || !evHome || !evAway) return false;
+  const sim = (a, b) => teamSimilarity(a, b, sportKey);
+  const ordered = Math.min(sim(parsedMatch.homeTeam, evHome), sim(parsedMatch.awayTeam, evAway));
+  const reversed = Math.min(sim(parsedMatch.homeTeam, evAway), sim(parsedMatch.awayTeam, evHome));
+  if (Math.max(ordered, reversed) < 0.5) return false;
+
+  const ours = [parsedMatch.cleanTitle, parsedMatch.homeTeam, parsedMatch.awayTeam, parsedMatch.league].join(" ");
+  const theirs = [event.strEvent, evHome, evAway, event.strLeague].join(" ");
+  if (isWomenText(ours) !== isWomenText(theirs)) return false;
+  if (AGE_GRADE_RE.test(ours) !== AGE_GRADE_RE.test(theirs)) return false;
+  if (sportKey === "rugby" && typeof parsedMatch.isRugbyLeague === "boolean") {
+    const theirLeague = String(event.strLeague || "");
+    const eventIsLeague = !/league one/i.test(theirLeague) && RUGBY_LEAGUE_EVENT_RE.test(`${theirLeague} ${evHome} ${evAway}`);
+    const eventIsUnion = !eventIsLeague && /\brugby\b/i.test(`${evHome} ${evAway}`);
+    if (parsedMatch.isRugbyLeague && eventIsUnion) return false;
+    if (!parsedMatch.isRugbyLeague && eventIsLeague) return false;
+  }
+  return true;
+}
+
 export function scoreEventMatch(parsedMatch, event) {
   if (!event || !sportMatches(parsedMatch.sportKey, event.strSport)) return 0;
 
@@ -64,6 +102,7 @@ export function scoreEventMatch(parsedMatch, event) {
       teamSimilarity(parsedMatch.awayTeam, evHome, parsedMatch.sportKey)) / 2;
   const teamScore = Math.max(ordered, reversed);
   if (teamScore < 0.5) return 0;
+  if (!teamsAgree(parsedMatch, event)) return 0;
 
   const exactDateBonus = parsedMatch.date && eventDates.includes(parsedMatch.date) ? 0.08 : 0;
   const thumbBonus = event.strThumb ? 0.04 : 0;

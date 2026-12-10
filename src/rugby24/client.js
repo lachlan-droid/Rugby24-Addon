@@ -24,6 +24,7 @@ const COMPETITIONS = [
   { re: /\bnrl\b/, name: "NRL", league: "NRL", archiveKey: "rugby-league" },
   { re: /\bsuper league\b/, name: "Super League", league: "Super League", archiveKey: "rugby-league" },
   { re: /\brugby league (?:world cup|international|test|ashes)\b|\bpacific championships?\b/, name: "Internationals", league: "Internationals", archiveKey: "rugby-league" },
+  { re: /\bprime ministers? xiii\b|\bpm'?s? xiii\b/, name: "Internationals", league: "Internationals", archiveKey: "rugby-league" },
   { re: /\brugby league challenge cup\b/, name: "Challenge Cup", league: "Challenge Cup", archiveKey: "rugby-league" },
   { re: /\brugby league\b/, name: "Rugby League", league: "NRL", archiveKey: "rugby-league" },
   { re: /\bwomens?\b|\bw6n\b|\bwxv\b|\baupiki\b/, name: "Women's Rugby", league: "Women's Rugby", archiveKey: "rugby-union" },
@@ -37,8 +38,38 @@ const COMPETITIONS = [
   { re: /\bnations championship\b/, name: "Nations Championship", league: "Nations Championship", archiveKey: "rugby-union" },
   { re: /\brugby championship\b/, name: "The Rugby Championship", league: "The Rugby Championship", archiveKey: "rugby-union" },
   { re: /\brugby world cup\b/, name: "Rugby World Cup", league: "Rugby World Cup", archiveKey: "rugby-union" },
+  { re: /\bu ?20s?\b|\bunder ?20\b|\bjunior world\b/, name: "U20 Championship", league: "U20 Championship", archiveKey: "rugby-union" },
+  { re: /\bnpc\b|\bnational provincial\b|\bnational championship\b|\bbunnings\b/, name: "NPC", league: "NPC", archiveKey: "rugby-union" },
+  { re: /\bcurrie cup\b/, name: "Currie Cup", league: "Currie Cup", archiveKey: "rugby-union" },
+  { re: /\bpro ?d2\b/, name: "Pro D2", league: "Pro D2", archiveKey: "rugby-union" },
+  { re: /\bmlr\b|\bmajor league rugby\b/, name: "Major League Rugby", league: "Major League Rugby", archiveKey: "rugby-union" },
   { re: /\b(?:autumn nations|international|test match|summer tour|end of year|pacific nations cup|lions tour|friendly)\b/, name: "Internationals", league: "Internationals", archiveKey: "rugby-union" },
 ];
+
+// When the URL names no competition, the clubs give it away.
+const NRL_CLUBS = ["brisbane broncos", "canberra raiders", "canterbury bulldogs", "cronulla sharks", "dolphins", "gold coast titans", "manly sea eagles", "melbourne storm", "newcastle knights", "new zealand warriors", "north queensland cowboys", "parramatta eels", "penrith panthers", "south sydney rabbitohs", "st george illawarra dragons", "sydney roosters", "wests tigers"];
+const SUPER_LEAGUE_CLUBS = ["bradford bulls", "castleford tigers", "catalans dragons", "huddersfield giants", "hull fc", "hull kr", "leeds rhinos", "leigh leopards", "salford red devils", "st helens", "toulouse olympique", "wakefield trinity", "warrington wolves", "wigan warriors", "york knights"];
+const NPC_CLUBS = ["auckland", "bay of plenty", "canterbury", "counties manukau", "hawkes bay", "manawatu", "north harbour", "northland", "otago", "southland", "taranaki", "tasman", "waikato", "wellington", "wellington lions"];
+const CURRIE_ONLY_CLUBS = ["griquas", "pumas", "cheetahs", "boland", "boland kavaliers", "boland cavaliers", "kavaliers", "sanlam boland", "western province", "stormers xxiii"];
+const CURRIE_CLUBS = [...CURRIE_ONLY_CLUBS, "bulls", "lions", "sharks", "stormers"];
+const AFL_CLUBS = ["adelaide crows", "brisbane lions", "carlton blues", "collingwood magpies", "essendon bombers", "fremantle dockers", "geelong cats", "gold coast suns", "gws giants", "hawthorn hawks", "melbourne demons", "north melbourne", "port adelaide power", "richmond tigers", "st kilda", "st kilda saints", "sydney swans", "west coast eagles", "western bulldogs"];
+
+const TEAM_COMPETITIONS = [
+  { teams: NRL_CLUBS, name: "NRL", league: "NRL", archiveKey: "rugby-league" },
+  { teams: SUPER_LEAGUE_CLUBS, name: "Super League", league: "Super League", archiveKey: "rugby-league" },
+  { teams: NPC_CLUBS, name: "NPC", league: "NPC", archiveKey: "rugby-union" },
+  { teams: CURRIE_CLUBS, needOneOf: CURRIE_ONLY_CLUBS, name: "Currie Cup", league: "Currie Cup", archiveKey: "rugby-union" },
+];
+
+function competitionFromTeams(home, away) {
+  const h = String(home).toLowerCase();
+  const a = String(away).toLowerCase();
+  return (
+    TEAM_COMPETITIONS.find(
+      (c) => c.teams.includes(h) && c.teams.includes(a) && (!c.needOneOf || c.needOneOf.includes(h) || c.needOneOf.includes(a)),
+    ) || null
+  );
+}
 
 const JUNK_RE = /\b(?:all heart|golden cobra|fimbles|documentary|dvd|tribute|best tries|top tries|try of the|greatest|classic|retro|season review|podcast|press conference|interview|preview|trailer|the story of)\b/;
 const HIGHLIGHTS_RE = /\b(?:highlights?|extended highlights?|recap|mini match|condensed)\b/;
@@ -133,15 +164,21 @@ export function extractSlugDate(text = "") {
  */
 export function parseRugby24Url(url = "", { lastmod = "" } = {}) {
   const slug = slugFromUrl(url);
-  const words = slug.toLowerCase().replace(/[-_.+]+/g, " ").replace(/\s+/g, " ").trim();
+  const words = slug
+    .toLowerCase()
+    .replace(/[-_.+]+/g, " ")
+    .replace(/\s+/g, " ")
+    .replace(/\bhong kong china\b/g, "hong kong")
+    .trim();
 
   const competition = COMPETITIONS.find((c) => c.re.test(words)) || null;
-  const archiveKey = competition?.archiveKey || "rugby-union";
+  let archiveKey = competition?.archiveKey || "rugby-union";
 
   let dateEvent = extractSlugDate(words);
   if (!dateEvent && lastmod) dateEvent = String(lastmod).slice(0, 10);
 
-  const isJunk = JUNK_RE.test(words);
+  const isAfl = /\bafl\b|\baflw\b|\baussie rules\b/.test(words) || AFL_CLUBS.some((c) => words.startsWith(`${c} v `) || words.includes(` v ${c} `) || words.includes(` vs ${c} `));
+  let isJunk = JUNK_RE.test(words) || isAfl;
   const isHighlights = HIGHLIGHTS_RE.test(words) && !/\bfull match\b/.test(words);
   const isFullMatch = !isHighlights && (FULL_RE.test(words) || /\b(?:v|vs)\b/.test(words));
 
@@ -152,15 +189,29 @@ export function parseRugby24Url(url = "", { lastmod = "" } = {}) {
   if (vs) {
     homeTeam = vs[1]
       .replace(/^(?:.*?\b(?:replay|full match|highlights?)\s+)/, "")
+      .replace(/^(?:.*?\bgame \d+\s+)/, "")
+      .replace(/^(?:20\d{2}\s+)?(?:(?:national (?:provincial )?championship|npc|currie cup|nrl|super rugby|premiership|top 14|pro d2|mlr)(?:\s+final)?\s+)+/, "")
       .trim();
-    const stopRe = /\s+(?:japan rugby|league one|full match|match replay|full game|replay|highlights?|extended|condensed|mini match|recap|nrlw?|state of origin|super league|rugby league|super rugby|gallagher|premiership|prem rugby|top ?14|urc|united rugby|champions cup|challenge cup|six nations|6 nations|nations championship|rugby championship|rugby world cup|international|autumn nations|summer tour|test match|womens?|round|rd|week|semi final|quarter final|grand final|final|game \d|\d{1,2}(?:st|nd|rd|th)?\s+[a-z]{3,9}\s+20\d{2}|20\d{2})\b.*$/;
-    awayTeam = vs[2].replace(stopRe, "").trim();
+    const stopRe = /\s+(?:japan rugby|league one|full match|match replay|full game|replay|highlights?|extended|condensed|mini match|recap|nrlw?|state of origin|super league|rugby league|super rugby|gallagher|premiership|prem rugby|top ?14|urc|united rugby|champions cup|challenge cup|six nations|6 nations|nations championship|rugby championship|rugby world cup|international|autumn nations|summer tour|test match|womens?|wxv|pacific nations cup|npc|national championship|currie cup|pro ?d2|mlr|afl|round|rd|week|semi final|quarter final|grand final|final|game \d|\d{1,2}(?:st|nd|rd|th)?\s+[a-z]{3,9}\s+20\d{2}|20\d{2})\b.*$/;
+    awayTeam = vs[2].replace(stopRe, "").replace(/\s+rugby$/, "").trim();
+    homeTeam = homeTeam.replace(/\s+rugby$/, "").trim();
   }
 
-  const home = titleCase(homeTeam);
-  const away = titleCase(awayTeam);
-  const competitionName = competition?.name || "Rugby Union";
-  const league = competition?.league || "Rugby Union";
+  const isWomenMatch = /\bwomens?\b|\bwxv\b|\bnrlw\b|\bw6n\b/.test(words);
+  const withWomen = (team) => (team && isWomenMatch && !/\bwomen\b/i.test(team) ? `${team} Women` : team);
+  const home = titleCase(withWomen(homeTeam));
+  const away = titleCase(withWomen(awayTeam));
+  const byTeams = competition ? null : competitionFromTeams(homeTeam, awayTeam);
+  if (byTeams) archiveKey = byTeams.archiveKey;
+  // Currie Cup is not imported. South African franchise derbies in Jul-Sep are Currie Cup (URC runs Sep-Jun).
+  const month = Number(String(dateEvent).slice(5, 7));
+  const saDerbyOffSeason =
+    CURRIE_CLUBS.includes(String(homeTeam).toLowerCase()) &&
+    CURRIE_CLUBS.includes(String(awayTeam).toLowerCase()) &&
+    month >= 7 && month <= 9 && !/\burc\b|united rugby/.test(words);
+  if (competition?.name === "Currie Cup" || byTeams?.name === "Currie Cup" || saDerbyOffSeason) isJunk = true;
+  const competitionName = competition?.name || byTeams?.name || "Rugby Union";
+  const league = competition?.league || (byTeams && !isWomenMatch ? byTeams.league : "") || "Rugby Union";
   const roundMatch = words.match(/\b(round \d+|semi final|quarter final|grand final|preliminary final|qualifying final|elimination final|final|game \d)\b/);
 
   return {

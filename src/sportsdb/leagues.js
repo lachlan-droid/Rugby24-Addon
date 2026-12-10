@@ -119,6 +119,10 @@ export const LEAGUE_GENRE_ORDER = {
     "Internationals",
     "Rugby World Cup",
     "Japan Rugby League One",
+    "NPC",
+    "Pro D2",
+    "Major League Rugby",
+    "U20 Championship",
     "Women's Rugby",
   ],
   "rugby-league": ["NRL", "State of Origin", "NRLW", "Super League", "Challenge Cup", "Internationals"],
@@ -128,6 +132,10 @@ export const LEAGUE_GENRE_ORDER = {
 const UNION_LEAGUE_RULES = [
   [/league one|japan rugby/i, "Japan Rugby League One"],
   [/women|womens|w6n|wxv|aupiki|premiership women/i, "Women's Rugby"],
+  [/\bu ?20\b|under ?20|junior world/i, "U20 Championship"],
+  [/\bnpc\b|national provincial|bunnings/i, "NPC"],
+  [/pro ?d2/i, "Pro D2"],
+  [/\bmlr\b|major league rugby/i, "Major League Rugby"],
   [/\bsuper rugby\b/i, "Super Rugby"],
   [/\burc\b|united rugby/i, "URC"],
   [/\bprem\b|premiership|gallagher/i, "Premiership Rugby"],
@@ -153,7 +161,7 @@ const LEAGUE_LEAGUE_RULES = [
 const NATIONAL_TEAMS = new Set([
   "england", "france", "ireland", "scotland", "wales", "italy", "south africa", "new zealand", "australia",
   "argentina", "japan", "fiji", "samoa", "tonga", "georgia", "usa", "united states", "spain", "portugal",
-  "uruguay", "chile", "canada", "romania", "namibia", "hong kong", "netherlands", "belgium", "germany",
+  "uruguay", "chile", "canada", "romania", "namibia", "hong kong", "hong kong china", "netherlands", "belgium", "germany",
   "british and irish lions", "british irish lions", "barbarians", "papua new guinea", "png", "kangaroos",
   "kiwis", "cook islands", "all blacks", "wallabies", "springboks",
 ]);
