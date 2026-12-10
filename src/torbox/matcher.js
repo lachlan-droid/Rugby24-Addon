@@ -130,6 +130,10 @@ export function scoreReleaseMatch(releaseTitle, event, sportKey = "rugby") {
   const homeHit = [...homeTokens].some((t) => normRelease.includes(t));
   const awayHit = [...awayTokens].some((t) => normRelease.includes(t));
   if (!homeHit || !awayHit) return 0;
+  // Never attach a men's replay to a women's fixture (or vice versa), e.g. Broncos v Knights vs Broncos Women v Knights Women
+  const womenRe = /\b(?:women'?s?|womens|wxv|w6n|nrlw|ladies|female|aupiki)\b/i;
+  const eventText = `${event.strEvent || ""} ${event.strHomeTeam || ""} ${event.strAwayTeam || ""} ${event.strLeague || ""}`;
+  if (womenRe.test(releaseTitle) !== womenRe.test(eventText)) return 0;
 
   let score = 0.72;
   if (date && releaseTitle.includes(date)) score += 0.2;
