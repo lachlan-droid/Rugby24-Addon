@@ -37,6 +37,7 @@ import {
   sportKeyFromTeamSeriesId,
 } from "./stremio/mapper.js";
 import { OKRU_USER_AGENT, pickOkRuVideo, resolveOkRuStreams } from "./rugby24/client.js";
+import { backfillFromRugby24 } from "./rugby24/backfill.js";
 import {
   findTeamInBundle,
   runScheduledSync,
@@ -878,6 +879,12 @@ export async function handleFetch(request, env, ctx, deps = {}) {
       return await handleHealthRequest(env, deps);
     }
 
+    if (path === "/sync-rugby24") {
+      const days = Math.min(Math.max(Number(url.searchParams.get("days") || 3) || 3, 1), 7);
+      const stats = await runRugby24WorkerSync(env, deps, { days, refreshDays: days });
+      return jsonResponse(stats, { status: stats.ok ? 200 : 502, cacheControl: "no-store" });
+    }
+
     if (path === "/sync") {
       const stats = await handleScheduled({}, env, ctx, { ...deps, maxSubrequests: 12 });
       return jsonResponse({ ok: true, stats }, { cacheControl: "no-store" });
@@ -1016,7 +1023,65 @@ export async function handleFetch(request, env, ctx, deps = {}) {
   }
 }
 
-export async function handleScheduled(_event, env, _ctx, deps = {}) {
+export const RUGBY24_CRON = "15,45 * * * *";
+export const RUGBY24_DAILY_CRON = "30 18 * * *"; // 5:30am Sydney (AEDT)
+
+/**
+ * Small, budgeted Rugby24 sync that runs inside the Worker (no Mac needed): new games from the last
+ * few days get their OK.ru stream + TheSportsDB poster, and recent stand-ins are re-checked.
+ * Kept small for Workers free-plan limits (50 subrequests, low CPU per run).
+ */
+export async function runRugby24WorkerSync(env, deps = {}, { days = 3, refreshDays = 3 } = {}) {
+  const fetchImpl = deps.fetchImpl || fetch;
+  const fetchText = async (url) => {
+    const res = await fetchImpl(url, {
+      headers: {
+        "User-Agent": OKRU_USER_AGENT,
+        Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "en-GB,en;q=0.9",
+      },
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status} from ${new URL(url).hostname}`);
+    return res.text();
+  };
+  const sportsDbClient = new SportsDbClient({
+    apiKey: env.SPORTSDB_API_KEY || "123",
+    apiBase: env.SPORTSDB_API_BASE,
+    fetchImpl,
+    maxSubrequests: days > 3 ? 16 : 10,
+    minIntervalMs: deps.minIntervalMs ?? (env.SPORTSDB_API_KEY && env.SPORTSDB_API_KEY !== "123" ? 650 : 2200),
+    enableWebsiteFallback: false,
+  });
+  try {
+    const stats = await backfillFromRugby24({
+      store: new KvBundleStore(env.SPORTSDB_CACHE),
+      fetchText,
+      sportsDbClient,
+      days,
+      refreshDays,
+      maxPages: days > 3 ? 10 : 6,
+      maxSportsDbLookups: days > 3 ? 6 : 3,
+      flushEvery: 0,
+      poolLeagueResults: false,
+      maxLastmodAgeDays: days + 21,
+    });
+    return { ok: true, ...stats };
+  } catch (error) {
+    return { ok: false, error: error.message };
+  }
+}
+
+export async function handleScheduled(event, env, ctx, deps = {}) {
+  if (event?.cron === RUGBY24_CRON || event?.cron === RUGBY24_DAILY_CRON) {
+    const daily = event.cron === RUGBY24_DAILY_CRON;
+    const stats = await runRugby24WorkerSync(env, deps, { days: daily ? 7 : 3, refreshDays: daily ? 7 : 3 });
+    console.log("Scheduled Rugby24 sync:", JSON.stringify(stats));
+    return stats;
+  }
+  return handleSportsDbSync(event, env, ctx, deps);
+}
+
+async function handleSportsDbSync(_event, env, _ctx, deps = {}) {
   const maxSubrequests = Math.max(Number(deps.maxSubrequests || env.SYNC_MAX_LOOKUPS_PER_RUN || 16), 4);
   const defaultInterval = deps.minIntervalMs !== undefined
     ? deps.minIntervalMs

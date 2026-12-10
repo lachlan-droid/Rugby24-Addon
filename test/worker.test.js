@@ -669,3 +669,60 @@ test("guest links only expose rugby rows with instant OK.ru streams, never TorBo
   assert.equal((await get("/stranger/manifest.json")).status, 404);
   assert.equal((await get("/owner/health")).status, 200);
 });
+
+test("Worker-side Rugby24 sync (cron + /sync-rugby24) stores new games and reports a Rugby24 block", async () => {
+  const kv = createMockKv();
+  await kv.put("archive:rugby-union", JSON.stringify({}));
+  const now = new Date();
+  const iso = (d) => d.toISOString().slice(0, 10);
+  const yesterday = new Date(now.getTime() - 86400000);
+  const months = ["january","february","march","april","may","june","july","august","september","october","november","december"];
+  const slugDate = `${yesterday.getUTCDate()}-${months[yesterday.getUTCMonth()]}-${yesterday.getUTCFullYear()}`;
+  const sitemap = `<urlset>
+    <url><loc>https://rugby24.net/publ/top14/toulon-v-pau-full-match-replay-top-14-${slugDate}/1-1-0-9001</loc><lastmod>${iso(now)}</lastmod></url>
+    <url><loc>https://rugby24.net/publ/old/a-v-b-full-match-replay-top-14-1-january-2020/1-1-0-1</loc><lastmod>2020-01-02</lastmod></url>
+  </urlset>`;
+  let blocked = false;
+  const fetched = [];
+  const deps = {
+    cacheStorage: null,
+    minIntervalMs: 0,
+    fetchImpl: async (url) => {
+      const href = String(url);
+      fetched.push(href);
+      if (href.includes("rugby24.net")) {
+        if (blocked) return new Response("blocked", { status: 403 });
+        if (href.endsWith("sitemap-publ.xml")) return new Response(sitemap, { status: 200 });
+        return new Response(`<iframe src="//ok.ru/videoembed/17000000000001"></iframe>`, { status: 200 });
+      }
+      if (href.includes("thesportsdb.com")) {
+        return new Response(JSON.stringify({ events: [{
+          idEvent: "2800001", strEvent: "RC Toulon vs Section Paloise", strSport: "Rugby", strLeague: "French Top 14",
+          strHomeTeam: "Toulon", strAwayTeam: "Pau", dateEvent: iso(yesterday), strThumb: "https://r2.thesportsdb.com/toulon-pau.jpg",
+        }] }), { status: 200 });
+      }
+      throw new Error(`unexpected ${href}`);
+    },
+  };
+  const env = { ADDON_TOKEN: "owner", SPORTSDB_CACHE: kv };
+
+  const stats = await handleScheduled({ cron: "15,45 * * * *" }, env, {}, deps);
+  assert.equal(stats.ok, true);
+  assert.equal(stats.stored, 1);
+  assert.equal(stats.linkedSportsDb, 1);
+  const union = kv.dump()["archive:rugby-union"];
+  assert.equal(union["2800001"].event.strThumb, "https://r2.thesportsdb.com/toulon-pau.jpg");
+  assert.equal(union["2800001"].streams[0].videoId, "17000000000001");
+  assert.ok(!fetched.some((u) => u.includes("a-v-b")), "old pages are pre-filtered by lastmod");
+
+  // Second run: nothing new, page skipped
+  const again = await (await handleFetch(new Request("https://addon.workers.dev/owner/sync-rugby24"), env, {}, deps)).json();
+  assert.equal(again.ok, true);
+  assert.equal(again.skippedKnown, 1);
+
+  // Rugby24 blocking the Worker is reported clearly instead of crashing
+  blocked = true;
+  const res = await handleFetch(new Request("https://addon.workers.dev/owner/sync-rugby24"), env, {}, deps);
+  assert.equal(res.status, 502);
+  assert.match((await res.json()).error, /HTTP 403 from rugby24\.net/);
+});

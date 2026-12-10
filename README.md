@@ -95,6 +95,17 @@ npm run backfill:rugby24 -- --days=7 --enrich=10   # --max-pages=N, --include-hi
 npm run sync:kv -- all
 ```
 
+### Automated Rugby24 Sync (on your Mac)
+Rugby24.net blocks data-centre IPs (including GitHub Actions), so the Rugby24 sync runs on a Mac through `launchd`. It needs `.dev.vars` with `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`:
+
+```sh
+./scripts/mac-sync.sh install    # every 30 minutes + daily 5:30am local time
+./scripts/mac-sync.sh status     # recent log lines
+./scripts/mac-sync.sh uninstall
+```
+
+Runs missed while the Mac is asleep are skipped; the next run catches up because each sync looks back 3 days and the daily run looks back 7.
+
 ### Automated Ongoing Sync (GitHub Actions)
 [`.github/workflows/sync-nzbfinder.yml`](.github/workflows/sync-nzbfinder.yml) runs every 6 hours to ingest newly aired matches from NZBFinder and Rugby24.net (OK.ru), and prune anything older than 365 days. To enable it on GitHub, add these repository secrets under **Settings → Secrets and variables → Actions**:
 - `CLOUDFLARE_API_TOKEN`
