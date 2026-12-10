@@ -140,6 +140,7 @@ export class SportsDbClient {
     this.enableWebsiteFallback = enableWebsiteFallback;
     this.subrequestsUsed = 0;
     this.rateLimited = false;
+    this.lastStatus = 0;
     this.lastRequestAt = 0;
     this.dayCache = new Map();
   }
@@ -174,6 +175,7 @@ export class SportsDbClient {
       const res = await this.fetchImpl(url.href, {
         headers: { "User-Agent": DEFAULT_USER_AGENT, Accept: "application/json" },
       });
+      this.lastStatus = res.status;
       if (res.status === 429) {
         this.rateLimited = true;
         return null;
@@ -181,6 +183,7 @@ export class SportsDbClient {
       if (!res.ok) return null;
       return await res.json();
     } catch {
+      this.lastStatus = -1;
       return null;
     }
   }

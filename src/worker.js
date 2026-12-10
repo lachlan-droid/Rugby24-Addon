@@ -105,20 +105,6 @@ async function handleCatalogRequest({ type, catalogId, extras, env, ctx, origin,
       })
       .filter((entry) => !route.categoryFilter || entry.category === route.categoryFilter);
 
-    // Opportunistically enrich up to 2 brand-new items in the background without delaying Nuvio TV
-    const hasUncached = sourceItems.some((item) => item?.id && shouldLookupEventRecord(eventBundle[item.id]));
-    if (hasUncached && ctx?.waitUntil) {
-      ctx.waitUntil(
-        enrichUncachedMoviesInBackground({
-          sportKey: route.sportKey,
-          sourceItems,
-          sportsDbClient,
-          store,
-          maxItems: 2,
-        }).catch((err) => console.warn(`Background enrichment error: ${err.message}`)),
-      );
-    }
-
     const metas = filterAndPaginateMetas(mapped, extras);
     return jsonResponse({ metas }, { cacheControl: `public, max-age=${catalogTtl}` });
   }
@@ -374,6 +360,11 @@ export async function handleFetch(request, env, ctx, deps = {}) {
 
     if (path === "/health") {
       return await handleHealthRequest(env);
+    }
+
+    if (path === "/sync") {
+      const stats = await handleScheduled({}, env, ctx, { ...deps, maxSubrequests: 12 });
+      return jsonResponse({ ok: true, stats }, { cacheControl: "no-store" });
     }
 
     if (!env.SPORTS_REPLAY_MANIFEST) {

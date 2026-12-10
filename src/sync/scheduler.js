@@ -114,6 +114,7 @@ export async function runScheduledSync({
   stats.kvWrites = await store.flush();
   stats.subrequestsUsed = sportsDbClient.subrequestsUsed;
   stats.rateLimited = sportsDbClient.rateLimited;
+  stats.lastSportsDbStatus = sportsDbClient.lastStatus || 0;
   return stats;
 }
 

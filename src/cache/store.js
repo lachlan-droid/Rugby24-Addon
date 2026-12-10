@@ -48,6 +48,22 @@ export class KvBundleStore {
     this.kv = kvNamespace || null;
     this.memory = new Map();
     this.dirtyKeys = new Set();
+    this.pendingUpserts = new Map(); // bundleKey -> Map<itemId, record>
+    this.pendingDeletes = new Map(); // bundleKey -> Set<itemId>
+  }
+
+  recordUpsert(bundleKey, itemId, value) {
+    this.dirtyKeys.add(bundleKey);
+    if (!this.pendingUpserts.has(bundleKey)) this.pendingUpserts.set(bundleKey, new Map());
+    this.pendingUpserts.get(bundleKey).set(itemId, value);
+    this.pendingDeletes.get(bundleKey)?.delete(itemId);
+  }
+
+  recordDelete(bundleKey, itemId) {
+    this.dirtyKeys.add(bundleKey);
+    if (!this.pendingDeletes.has(bundleKey)) this.pendingDeletes.set(bundleKey, new Set());
+    this.pendingDeletes.get(bundleKey).add(itemId);
+    this.pendingUpserts.get(bundleKey)?.delete(itemId);
   }
 
   async loadBundle(key) {
@@ -95,7 +111,7 @@ export class KvBundleStore {
           checkedAt: nowIso,
         };
     bundle[itemId] = next;
-    this.dirtyKeys.add(key);
+    this.recordUpsert(key, itemId, next);
 
     // Harvest team badges & IDs from matched events into the team bundle for free!
     if (event) {
@@ -128,7 +144,7 @@ export class KvBundleStore {
           checkedAt: nowIso,
         };
     bundle[teamKey] = next;
-    this.dirtyKeys.add(key);
+    this.recordUpsert(key, teamKey, next);
     return next;
   }
 
@@ -172,10 +188,10 @@ export class KvBundleStore {
       const checkedAt = Date.parse(record?.checkedAt || "");
       if (Number.isFinite(checkedAt) && nowMs - checkedAt > STALE_PRUNE_MS) {
         delete bundle[id];
+        this.recordDelete(key, id);
         pruned += 1;
       }
     }
-    if (pruned > 0) this.dirtyKeys.add(key);
     return pruned;
   }
 
@@ -183,17 +199,41 @@ export class KvBundleStore {
     if (!this.kv || !this.dirtyKeys.size) {
       const count = this.dirtyKeys.size;
       this.dirtyKeys.clear();
+      this.pendingUpserts.clear();
+      this.pendingDeletes.clear();
       return count;
     }
     let written = 0;
     for (const key of this.dirtyKeys) {
-      const value = this.memory.get(key);
-      if (value) {
-        await this.kv.put(key, JSON.stringify(value));
-        written += 1;
+      let latest = {};
+      try {
+        const raw = await this.kv.get(key, "json");
+        if (raw && typeof raw === "object" && !Array.isArray(raw)) latest = raw;
+      } catch {
+        latest = {};
       }
+      const merged = { ...latest, ...(this.memory.get(key) || {}) };
+      for (const delId of this.pendingDeletes.get(key) || []) {
+        delete merged[delId];
+      }
+      for (const [id, rec] of this.pendingUpserts.get(key) || []) {
+        // Preserve already-matched records over unmatched or partial ones
+        const existing = latest[id];
+        if (rec.status === "unmatched" && existing?.status === "matched") {
+          merged[id] = existing;
+        } else if (rec.partial && existing?.status === "matched" && !existing.partial) {
+          merged[id] = existing;
+        } else {
+          merged[id] = rec;
+        }
+      }
+      this.memory.set(key, merged);
+      await this.kv.put(key, JSON.stringify(merged));
+      written += 1;
     }
     this.dirtyKeys.clear();
+    this.pendingUpserts.clear();
+    this.pendingDeletes.clear();
     return written;
   }
 }
