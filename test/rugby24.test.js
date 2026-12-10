@@ -451,8 +451,12 @@ test("parseRugby24Url drops AFL and files NPC / Currie Cup / Super League games 
   const npc2 = p("national-championship-southland-v-bay-of-plenty-full-match-replay-6-november-2026");
   assert.equal(npc2.homeTeam, "Southland");
   assert.equal(npc2.league, "NPC");
-  assert.equal(p("griquas-v-pumas-full-match-replay-12-september-2026").league, "Currie Cup");
-  assert.equal(p("bulls-v-stormers-full-match-replay-21-august-2026").league, "Rugby Union"); // could be URC
+  // Currie Cup is not imported
+  assert.ok(p("griquas-v-pumas-full-match-replay-12-september-2026").isJunk);
+  assert.ok(p("currie-cup-western-province-v-bulls-full-match-replay-final-4-november-2026").isJunk);
+  assert.ok(p("bulls-v-stormers-full-match-replay-21-august-2026").isJunk); // SA derby in Currie Cup season
+  assert.ok(!p("bulls-v-stormers-full-match-replay-urc-21-december-2026").isJunk);
+  assert.ok(!p("sharks-v-bulls-full-match-replay-28-november-2026").isJunk); // URC season
   const sl = p("wigan-warriors-v-hull-kr-full-match-replay-30-may-2026");
   assert.equal(sl.archiveKey, "rugby-league");
   assert.equal(sl.league, "Super League");

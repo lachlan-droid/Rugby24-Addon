@@ -178,7 +178,7 @@ export function parseRugby24Url(url = "", { lastmod = "" } = {}) {
   if (!dateEvent && lastmod) dateEvent = String(lastmod).slice(0, 10);
 
   const isAfl = /\bafl\b|\baflw\b|\baussie rules\b/.test(words) || AFL_CLUBS.some((c) => words.startsWith(`${c} v `) || words.includes(` v ${c} `) || words.includes(` vs ${c} `));
-  const isJunk = JUNK_RE.test(words) || isAfl;
+  let isJunk = JUNK_RE.test(words) || isAfl;
   const isHighlights = HIGHLIGHTS_RE.test(words) && !/\bfull match\b/.test(words);
   const isFullMatch = !isHighlights && (FULL_RE.test(words) || /\b(?:v|vs)\b/.test(words));
 
@@ -203,6 +203,13 @@ export function parseRugby24Url(url = "", { lastmod = "" } = {}) {
   const away = titleCase(withWomen(awayTeam));
   const byTeams = competition ? null : competitionFromTeams(homeTeam, awayTeam);
   if (byTeams) archiveKey = byTeams.archiveKey;
+  // Currie Cup is not imported. South African franchise derbies in Jul-Sep are Currie Cup (URC runs Sep-Jun).
+  const month = Number(String(dateEvent).slice(5, 7));
+  const saDerbyOffSeason =
+    CURRIE_CLUBS.includes(String(homeTeam).toLowerCase()) &&
+    CURRIE_CLUBS.includes(String(awayTeam).toLowerCase()) &&
+    month >= 7 && month <= 9 && !/\burc\b|united rugby/.test(words);
+  if (competition?.name === "Currie Cup" || byTeams?.name === "Currie Cup" || saDerbyOffSeason) isJunk = true;
   const competitionName = competition?.name || byTeams?.name || "Rugby Union";
   const league = competition?.league || (byTeams && !isWomenMatch ? byTeams.league : "") || "Rugby Union";
   const roundMatch = words.match(/\b(round \d+|semi final|quarter final|grand final|preliminary final|qualifying final|elimination final|final|game \d)\b/);
