@@ -100,3 +100,86 @@ export function archiveGenresFor(archiveKey) {
   if (!cfg || cfg.leagues.length <= 1) return [];
   return cfg.leagues.map((l) => l.name);
 }
+
+// Archive rows actually shown in Nuvio (NBA / NFL / Cricket stay defined for stored data but are not listed).
+export const CATALOG_ARCHIVE_KEYS = ["rugby-union", "rugby-league", "ufc"];
+
+// Preferred order of league genres in Nuvio's genre picker. Any other league found in KV is appended.
+export const LEAGUE_GENRE_ORDER = {
+  "rugby-union": [
+    "Super Rugby",
+    "Premiership Rugby",
+    "Top 14",
+    "URC",
+    "Champions Cup",
+    "Challenge Cup",
+    "Six Nations",
+    "Nations Championship",
+    "The Rugby Championship",
+    "Internationals",
+    "Rugby World Cup",
+    "Women's Rugby",
+  ],
+  "rugby-league": ["NRL", "State of Origin", "NRLW", "Super League", "Challenge Cup", "Internationals"],
+  ufc: [],
+};
+
+const UNION_LEAGUE_RULES = [
+  [/women|womens|w6n|wxv|aupiki|premiership women/i, "Women's Rugby"],
+  [/\bsuper rugby\b/i, "Super Rugby"],
+  [/\burc\b|united rugby/i, "URC"],
+  [/\bprem\b|premiership|gallagher/i, "Premiership Rugby"],
+  [/top\s*14/i, "Top 14"],
+  [/champions cup/i, "Champions Cup"],
+  [/challenge cup/i, "Challenge Cup"],
+  [/six nations|6 nations/i, "Six Nations"],
+  [/nations championship/i, "Nations Championship"],
+  [/rugby championship/i, "The Rugby Championship"],
+  [/world cup/i, "Rugby World Cup"],
+  [/international|test match|autumn nations|summer tour|friendl|pacific nations|lions tour|end of year/i, "Internationals"],
+];
+
+const LEAGUE_LEAGUE_RULES = [
+  [/nrlw|women/i, "NRLW"],
+  [/state of origin|origin/i, "State of Origin"],
+  [/super league/i, "Super League"],
+  [/challenge cup/i, "Challenge Cup"],
+  [/world cup|international|pacific championship|test|ashes/i, "Internationals"],
+  [/\bnrl\b|rugby league|telstra/i, "NRL"],
+];
+
+const NATIONAL_TEAMS = new Set([
+  "england", "france", "ireland", "scotland", "wales", "italy", "south africa", "new zealand", "australia",
+  "argentina", "japan", "fiji", "samoa", "tonga", "georgia", "usa", "united states", "spain", "portugal",
+  "uruguay", "chile", "canada", "romania", "namibia", "hong kong", "netherlands", "belgium", "germany",
+  "british and irish lions", "british irish lions", "barbarians", "papua new guinea", "png", "kangaroos",
+  "kiwis", "cook islands", "all blacks", "wallabies", "springboks",
+]);
+
+function isNationalTeam(name = "") {
+  const key = String(name).toLowerCase().replace(/[^a-z ]/g, " ").replace(/\s+/g, " ").trim();
+  return NATIONAL_TEAMS.has(key);
+}
+
+/** Friendly, consistent league name used for genres and genre filtering (rugby only; others unchanged). */
+export function displayLeagueName(event = {}, archiveKey = "") {
+  const raw = String(event?.strLeague || "");
+  if (archiveKey !== "rugby-union" && archiveKey !== "rugby-league") {
+    return raw || ARCHIVE_SPORTS[archiveKey]?.sportLabel || "";
+  }
+  const rules = archiveKey === "rugby-league" ? LEAGUE_LEAGUE_RULES : UNION_LEAGUE_RULES;
+  for (const [re, name] of rules) {
+    if (re.test(raw)) return name;
+  }
+  if (isNationalTeam(event?.strHomeTeam) && isNationalTeam(event?.strAwayTeam)) return "Internationals";
+  return archiveKey === "rugby-league" ? "NRL" : (raw && !/^rugby( union)?$/i.test(raw) ? raw : "Other");
+}
+
+/** Genre options for an archive row: preferred order first, then any extra leagues present in KV. */
+export function genresForArchive(archiveKey, presentLeagues = []) {
+  if (archiveKey === "ufc") return [];
+  const preferred = LEAGUE_GENRE_ORDER[archiveKey] || [];
+  const extras = [...new Set(presentLeagues)].filter((l) => l && !preferred.includes(l)).sort();
+  if (!preferred.length && !extras.length) return archiveGenresFor(archiveKey);
+  return [...preferred, ...extras];
+}

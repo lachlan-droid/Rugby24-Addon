@@ -107,13 +107,12 @@ const remoteKv = {
   },
 };
 
-const sportsDbClient = maxSportsDbLookups > 0
-  ? new SportsDbClient({
-      apiKey: process.env.SPORTSDB_API_KEY || "123",
-      maxSubrequests: maxSportsDbLookups * 6 + 4,
-      minIntervalMs: process.env.SPORTSDB_API_KEY && process.env.SPORTSDB_API_KEY !== "123" ? 650 : 2300,
-    })
-  : null;
+// Always on: recent league results + match-day schedules give new games their TheSportsDB thumbnails.
+const sportsDbClient = new SportsDbClient({
+  apiKey: process.env.SPORTSDB_API_KEY || "123",
+  maxSubrequests: maxSportsDbLookups * 6 + 30,
+  minIntervalMs: process.env.SPORTSDB_API_KEY && process.env.SPORTSDB_API_KEY !== "123" ? 650 : 2300,
+});
 
 let pageCount = 0;
 const politeFetchText = async (url) => {

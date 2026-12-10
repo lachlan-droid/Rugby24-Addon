@@ -73,7 +73,7 @@ test("parseRugby24Url parses teams, competition, archive key and date", () => {
   const hl = parseRugby24Url("https://rugby24.net/publ/top14/toulouse-vs-la-rochelle-highlights-top-14-1-november-2026/1-1-0-5003");
   assert.equal(hl.isHighlights, true);
   assert.equal(hl.isFullMatch, false);
-  assert.equal(hl.league, "French Top 14");
+  assert.equal(hl.league, "Top 14");
 
   assert.equal(parseRugby24Url("https://rugby24.net/publ/docs/all-heart-documentary-full-match-replay-3-march-2026/1").isJunk, true);
   assert.equal(parseRugby24Url("https://rugby24.net/publ/x/a_v_b_full_match_replay_urc/1", { lastmod: "2026-11-01T10:00:00+00:00" }).dateEvent, "2026-11-01");
@@ -222,7 +222,7 @@ test("backfillFromRugby24 links SportsDB events, creates stubs, skips known page
   assert.equal(chiefs.streams[1].title, "Super.Rugby.Chiefs.v.Crusaders.1080p");
   const stub = union["r24-bath-saracens-2026-11-29"];
   assert.ok(stub);
-  assert.equal(stub.event.strLeague, "English Prem Rugby");
+  assert.equal(stub.event.strLeague, "Premiership Rugby");
   assert.equal(stub.event.dateEvent, "2026-11-29");
   assert.ok(!union["nzb-rugby-union-golden-cobra"]);
   assert.ok(!union.old);
@@ -261,4 +261,59 @@ test("relinkRugby24Stubs moves OK.ru streams from r24 stubs onto real SportsDB e
   assert.equal(union["2500001"].streams[1].title, "nzb");
   assert.equal(union["2500001"].event.strThumb, "https://r2.thesportsdb.com/sale.jpg");
   assert.ok(union["r24-unmatched-2026-12-06"]);
+});
+
+test("new Rugby24 games link to fresh TheSportsDB events (with thumbnails) from the recent-results pool", async () => {
+  const kv = createMockKv({ "archive:rugby-union": {}, "archive:rugby-league": {} });
+  const calls = [];
+  const sportsDbClient = {
+    hasBudget: () => true,
+    lookupMatchEvent: async () => null,
+    fetchPastLeagueEvents: async (id) => {
+      calls.push(`past:${id}`);
+      if (id !== "4414") return [];
+      return [{
+        idEvent: "2600001", strEvent: "Bath vs Saracens", strSport: "Rugby", strLeague: "English Prem Rugby",
+        strHomeTeam: "Bath Rugby", strAwayTeam: "Saracens", dateEvent: "2026-11-29",
+        strThumb: "https://r2.thesportsdb.com/bath-saracens.jpg",
+      }, {
+        idEvent: "2600002", strEvent: "Unrelated", strSport: "Rugby", strLeague: "English Prem Rugby",
+        strHomeTeam: "Gloucester", strAwayTeam: "Sale Sharks", dateEvent: "2026-11-28",
+      }];
+    },
+    fetchEventsByDay: async (date) => {
+      calls.push(`day:${date}`);
+      return [];
+    },
+  };
+  const fetchText = async (url) => {
+    if (url.endsWith("sitemap-publ.xml")) return SITEMAP;
+    return `<iframe src="//ok.ru/videoembed/1461319336${url.length}"></iframe>`;
+  };
+  const store = new KvBundleStore(kv);
+  const stats = await backfillFromRugby24({ store, fetchText, sportsDbClient, maxSportsDbLookups: 5, days: 30, nowMs: NOW });
+  assert.equal(stats.stored, 1);
+  assert.equal(stats.linkedSportsDb, 1);
+  assert.ok(calls.includes("past:4414"));
+  assert.ok(calls.includes("day:2026-11-29"));
+  const union = kv.dump()["archive:rugby-union"];
+  assert.equal(union["2600001"].event.strThumb, "https://r2.thesportsdb.com/bath-saracens.jpg");
+  assert.equal(union["2600001"].streams[0].kind, "okru");
+  assert.ok(!union["2600002"], "pool events without a stream are not stored");
+});
+
+test("league names are shown consistently for genres", async () => {
+  const { displayLeagueName, genresForArchive } = await import("../src/sportsdb/leagues.js");
+  assert.equal(displayLeagueName({ strLeague: "English Prem Rugby" }, "rugby-union"), "Premiership Rugby");
+  assert.equal(displayLeagueName({ strLeague: "French Top 14" }, "rugby-union"), "Top 14");
+  assert.equal(displayLeagueName({ strLeague: "United Rugby Championship" }, "rugby-union"), "URC");
+  assert.equal(displayLeagueName({ strLeague: "European Rugby Champions Cup" }, "rugby-union"), "Champions Cup");
+  assert.equal(displayLeagueName({ strLeague: "The Rugby Championship" }, "rugby-union"), "The Rugby Championship");
+  assert.equal(displayLeagueName({ strLeague: "Rugby Union", strHomeTeam: "France", strAwayTeam: "South Africa" }, "rugby-union"), "Internationals");
+  assert.equal(displayLeagueName({ strLeague: "Nations Championship" }, "rugby-union"), "Nations Championship");
+  assert.equal(displayLeagueName({ strLeague: "State of Origin" }, "rugby-league"), "State of Origin");
+  assert.equal(displayLeagueName({ strLeague: "UFC" }, "ufc"), "UFC");
+  const genres = genresForArchive("rugby-union", ["Premiership Rugby", "Pro D2"]);
+  assert.ok(genres.includes("Nations Championship") && genres.includes("Internationals") && genres.includes("Pro D2"));
+  assert.deepEqual(genresForArchive("ufc", ["UFC"]), []);
 });

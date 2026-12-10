@@ -1,6 +1,6 @@
 import { SPORTS_CONFIG, displayCompetitionName } from "./sportsdb/aliases.js";
 import { SportsDbClient } from "./sportsdb/client.js";
-import { ARCHIVE_KEYS, ARCHIVE_SPORTS } from "./sportsdb/leagues.js";
+import { ARCHIVE_KEYS, ARCHIVE_SPORTS, CATALOG_ARCHIVE_KEYS, displayLeagueName } from "./sportsdb/leagues.js";
 import { findArchiveEventById, syncArchiveCatalogs } from "./sportsdb/archive.js";
 import { parseMatchItem, parseTeamSeriesItem } from "./sportsdb/parser.js";
 import { KvBundleStore, shouldLookupEventRecord } from "./cache/store.js";
@@ -179,68 +179,6 @@ async function handleCatalogRequest({ type, catalogId, extras, env, origin, base
 
     const metas = filterAndPaginateMetas(entries, extras);
     return jsonResponse({ metas }, { cacheControl: `public, max-age=${catalogTtl}` });
-  }
-
-  // 2. Condensed & Highlights Catalog (My TorBox condensed files + pre-indexed condensed Usenet replays + YouTube highlights)
-  if (route.kind === "condensed") {
-    const [allArchive, myDownloads] = await Promise.all([
-      loadAllArchiveEvents(store),
-      torboxClient.isConfigured ? torboxClient.listMyDownloads({ limit: 150 }) : Promise.resolve([]),
-    ]);
-
-    const entries = [];
-    const seenIds = new Set();
-
-    for (const dl of myDownloads) {
-      const rel = classifyRelease(dl.name);
-      if (rel.replayType !== "condensed" && rel.replayType !== "highlights") continue;
-      const matchedEvent = matchDownloadToEvent(dl.name, allArchive);
-      const built = buildTorBoxLibraryMeta(dl, matchedEvent, { origin, basePath });
-      if (!seenIds.has(built.meta.id)) {
-        seenIds.add(built.meta.id);
-        entries.push({ hasStreams: true, ...built });
-      }
-    }
-
-    for (const { archiveKey, event, streams } of allArchive) {
-      const hasCondensedStream = (streams || []).some(
-        (s) => s?.replayType === "condensed" || s?.replayType === "highlights",
-      );
-      const hasYt = Boolean(extractYoutubeId(event.strVideo));
-      if (!hasCondensedStream && !hasYt) continue;
-      const built = buildArchiveMatchMeta(event, archiveKey, { origin, basePath });
-      if (!seenIds.has(built.meta.id)) {
-        seenIds.add(built.meta.id);
-        entries.push({ hasStreams: hasCondensedStream, ...built });
-      }
-    }
-
-    entries.sort((a, b) => {
-      if (a.hasStreams !== b.hasStreams) return a.hasStreams ? -1 : 1;
-      return String(b.meta.releaseInfo || "").localeCompare(String(a.meta.releaseInfo || ""));
-    });
-    const metas = filterAndPaginateMetas(entries, extras);
-    return jsonResponse({ metas }, { cacheControl: `public, max-age=${catalogTtl}` });
-  }
-
-  // 3. My TorBox Sports Library Catalog
-  if (route.kind === "torbox-library") {
-    if (!torboxClient.isConfigured) {
-      return jsonResponse({ metas: [] }, { cacheControl: "no-store" });
-    }
-    const [downloads, allArchive] = await Promise.all([
-      torboxClient.listMyDownloads({ limit: 200 }),
-      loadAllArchiveEvents(store),
-    ]);
-    const entries = downloads
-      .filter((dl) => dl?.id && dl?.name && pickBestVideoFile(dl.files))
-      .map((dl) => ({ dl, matchedEvent: matchDownloadToEvent(dl.name, allArchive) }))
-      .filter(({ dl, matchedEvent }) => isLikelySportsDownload(dl.name, matchedEvent))
-      .map(({ dl, matchedEvent }) => buildTorBoxLibraryMeta(dl, matchedEvent, { origin, basePath }))
-      .sort((a, b) => String(b.meta.releaseInfo || "").localeCompare(String(a.meta.releaseInfo || "")));
-
-    const metas = filterAndPaginateMetas(entries, extras);
-    return jsonResponse({ metas }, { cacheControl: "public, max-age=120" });
   }
 
   // 4. Recent (<30d) Sports Replay Companion Catalogs
@@ -822,6 +760,22 @@ async function handlePosterRequest({ request, sportKey, itemId, isArchive = fals
   return response;
 }
 
+async function handleManifestRequest(env, deps = {}) {
+  // Genre pickers list every league actually present in each archive row
+  const { store } = createClients(env, deps);
+  const leaguesByArchive = {};
+  for (const key of CATALOG_ARCHIVE_KEYS) {
+    const bundle = await store.getArchiveBundle(key);
+    leaguesByArchive[key] = [...new Set(
+      Object.values(bundle || {})
+        .filter((rec) => rec?.event)
+        .map((rec) => displayLeagueName(rec.event, key))
+        .filter(Boolean),
+    )];
+  }
+  return jsonResponse(buildManifest({ leaguesByArchive }), { cacheControl: "public, max-age=3600" });
+}
+
 async function handleHealthRequest(env, deps = {}) {
   const { torboxClient, store } = createClients(env, deps);
   const torboxUser = torboxClient.isConfigured ? await torboxClient.getUserInfo().catch(() => null) : null;
@@ -841,7 +795,7 @@ async function handleHealthRequest(env, deps = {}) {
     sportsReplayCache: {},
   };
 
-  for (const archiveKey of ARCHIVE_KEYS) {
+  for (const archiveKey of CATALOG_ARCHIVE_KEYS) {
     const bundle = await store.getArchiveBundle(archiveKey);
     const vals = Object.values(bundle || {});
     summary.archive12m[archiveKey] = {
@@ -852,7 +806,7 @@ async function handleHealthRequest(env, deps = {}) {
     };
   }
 
-  for (const sportKey of ["rugby", "basketball", "football", "mma"]) {
+  for (const sportKey of ["rugby", "mma"]) {
     const events = await store.getEventBundle(sportKey);
     const teams = await store.getTeamBundle(sportKey);
     const eventVals = Object.values(events);
@@ -885,10 +839,7 @@ export async function handleFetch(request, env, ctx, deps = {}) {
 
   try {
     if (path === "/" || path === "/manifest.json") {
-      return jsonResponse(
-        buildManifest({ torboxEnabled: Boolean(env.TORBOX_API_KEY) }),
-        { cacheControl: "public, max-age=3600" },
-      );
+      return await handleManifestRequest(env, deps);
     }
 
     if (path === "/health") {

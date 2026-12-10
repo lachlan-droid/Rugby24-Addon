@@ -1,4 +1,4 @@
-import { ARCHIVE_KEYS, ARCHIVE_SPORTS, seasonsForLast12Months } from "./leagues.js";
+import { ARCHIVE_KEYS, ARCHIVE_SPORTS, CATALOG_ARCHIVE_KEYS, seasonsForLast12Months } from "./leagues.js";
 import { archiveBundleKey } from "../cache/store.js";
 
 const LEAGUE_REFRESH_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours per league+season
@@ -21,7 +21,7 @@ export async function syncArchiveCatalogs({
   sportsDbClient,
   store,
   nowMs = Date.now(),
-  archiveKeys = ARCHIVE_KEYS,
+  archiveKeys = CATALOG_ARCHIVE_KEYS,
   force = false,
 } = {}) {
   const nowDate = new Date(nowMs);

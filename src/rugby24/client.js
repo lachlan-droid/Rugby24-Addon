@@ -17,20 +17,25 @@ const MONTHS = {
 
 // Ordered: first match wins. `league` is the TheSportsDB league name used by the archive catalogs (genre filter).
 const COMPETITIONS = [
-  { re: /\bnrlw\b/, name: "NRLW", league: "NRL", archiveKey: "rugby-league" },
-  { re: /\bstate of origin\b/, name: "State of Origin", league: "NRL", archiveKey: "rugby-league" },
+  { re: /\bnrlw\b/, name: "NRLW", league: "NRLW", archiveKey: "rugby-league" },
+  { re: /\bstate of origin\b/, name: "State of Origin", league: "State of Origin", archiveKey: "rugby-league" },
   { re: /\bnrl\b/, name: "NRL", league: "NRL", archiveKey: "rugby-league" },
   { re: /\bsuper league\b/, name: "Super League", league: "Super League", archiveKey: "rugby-league" },
+  { re: /\brugby league (?:world cup|international|test|ashes)\b|\bpacific championships?\b/, name: "Internationals", league: "Internationals", archiveKey: "rugby-league" },
+  { re: /\brugby league challenge cup\b/, name: "Challenge Cup", league: "Challenge Cup", archiveKey: "rugby-league" },
   { re: /\brugby league\b/, name: "Rugby League", league: "NRL", archiveKey: "rugby-league" },
+  { re: /\bwomens?\b|\bw6n\b|\bwxv\b|\baupiki\b/, name: "Women's Rugby", league: "Women's Rugby", archiveKey: "rugby-union" },
   { re: /\bsuper rugby\b/, name: "Super Rugby", league: "Super Rugby", archiveKey: "rugby-union" },
-  { re: /\b(?:gallagher )?premiership(?: rugby)?\b|\bprem rugby\b/, name: "Premiership Rugby", league: "English Prem Rugby", archiveKey: "rugby-union" },
-  { re: /\btop ?14\b/, name: "Top 14", league: "French Top 14", archiveKey: "rugby-union" },
-  { re: /\burc\b|\bunited rugby championship\b/, name: "URC", league: "United Rugby Championship", archiveKey: "rugby-union" },
-  { re: /\bchampions cup\b/, name: "Champions Cup", league: "European Rugby Champions Cup", archiveKey: "rugby-union" },
-  { re: /\bsix nations\b|\b6 nations\b/, name: "Six Nations", league: "Six Nations Championship", archiveKey: "rugby-union" },
+  { re: /\burc\b|\bunited rugby championship\b/, name: "URC", league: "URC", archiveKey: "rugby-union" },
+  { re: /\b(?:gallagher )?premiership(?: rugby)?\b|\bprem rugby\b/, name: "Premiership Rugby", league: "Premiership Rugby", archiveKey: "rugby-union" },
+  { re: /\btop ?14\b/, name: "Top 14", league: "Top 14", archiveKey: "rugby-union" },
+  { re: /\bchampions cup\b/, name: "Champions Cup", league: "Champions Cup", archiveKey: "rugby-union" },
+  { re: /\bchallenge cup\b/, name: "Challenge Cup", league: "Challenge Cup", archiveKey: "rugby-union" },
+  { re: /\bsix nations\b|\b6 nations\b/, name: "Six Nations", league: "Six Nations", archiveKey: "rugby-union" },
   { re: /\bnations championship\b/, name: "Nations Championship", league: "Nations Championship", archiveKey: "rugby-union" },
   { re: /\brugby championship\b/, name: "The Rugby Championship", league: "The Rugby Championship", archiveKey: "rugby-union" },
   { re: /\brugby world cup\b/, name: "Rugby World Cup", league: "Rugby World Cup", archiveKey: "rugby-union" },
+  { re: /\b(?:autumn nations|international|test match|summer tour|end of year|pacific nations cup|lions tour|friendly)\b/, name: "Internationals", league: "Internationals", archiveKey: "rugby-union" },
 ];
 
 const JUNK_RE = /\b(?:all heart|golden cobra|fimbles|documentary|dvd|tribute|best tries|top tries|try of the|greatest|classic|retro|season review|podcast|press conference|interview|preview|trailer|the story of)\b/;
@@ -146,13 +151,14 @@ export function parseRugby24Url(url = "", { lastmod = "" } = {}) {
     homeTeam = vs[1]
       .replace(/^(?:.*?\b(?:replay|full match|highlights?)\s+)/, "")
       .trim();
-    const stopRe = /\s+(?:full match|match replay|full game|replay|highlights?|extended|condensed|mini match|recap|nrlw?|state of origin|super league|rugby league|super rugby|gallagher|premiership|prem rugby|top ?14|urc|united rugby|champions cup|challenge cup|six nations|6 nations|nations championship|rugby championship|rugby world cup|international|test match|round|rd|week|semi final|quarter final|grand final|final|game \d|\d{1,2}(?:st|nd|rd|th)?\s+[a-z]{3,9}\s+20\d{2}|20\d{2})\b.*$/;
+    const stopRe = /\s+(?:full match|match replay|full game|replay|highlights?|extended|condensed|mini match|recap|nrlw?|state of origin|super league|rugby league|super rugby|gallagher|premiership|prem rugby|top ?14|urc|united rugby|champions cup|challenge cup|six nations|6 nations|nations championship|rugby championship|rugby world cup|international|autumn nations|summer tour|test match|womens?|round|rd|week|semi final|quarter final|grand final|final|game \d|\d{1,2}(?:st|nd|rd|th)?\s+[a-z]{3,9}\s+20\d{2}|20\d{2})\b.*$/;
     awayTeam = vs[2].replace(stopRe, "").trim();
   }
 
   const home = titleCase(homeTeam);
   const away = titleCase(awayTeam);
   const competitionName = competition?.name || "Rugby Union";
+  const league = competition?.league || "Rugby Union";
   const roundMatch = words.match(/\b(round \d+|semi final|quarter final|grand final|preliminary final|qualifying final|elimination final|final|game \d)\b/);
 
   return {
@@ -162,7 +168,7 @@ export function parseRugby24Url(url = "", { lastmod = "" } = {}) {
     awayTeam: away,
     title: home && away ? `${home} vs ${away}` : titleCase(words),
     competition: competitionName,
-    league: competition?.league || "Rugby Union",
+    league,
     round: roundMatch ? titleCase(roundMatch[1]) : "",
     archiveKey,
     dateEvent,

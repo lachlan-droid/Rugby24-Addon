@@ -230,6 +230,14 @@ export class SportsDbClient {
     return events.map((ev) => sanitizeEventRecord(ev)).filter(Boolean);
   }
 
+  /** Most recent results for a league (`eventspastleague.php`), sanitized. */
+  async fetchPastLeagueEvents(idLeague) {
+    if (!idLeague) return [];
+    const data = await this.fetchJson("eventspastleague.php", { id: idLeague });
+    const events = Array.isArray(data?.events) ? data.events : [];
+    return events.map((ev) => sanitizeEventRecord(ev)).filter((ev) => ev?.idEvent);
+  }
+
   async fetchEventsByDay(date, sportKey) {
     if (!date) return [];
     const sport = SPORTS_CONFIG[sportKey]?.sportsDbSport || "";

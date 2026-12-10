@@ -1,5 +1,7 @@
 import { normalizeKey } from "../sportsdb/aliases.js";
 import { isWithinLast12Months } from "../sportsdb/archive.js";
+import { ARCHIVE_SPORTS } from "../sportsdb/leagues.js";
+import { sanitizeEventRecord } from "../sportsdb/client.js";
 import { archiveBundleKey } from "../cache/store.js";
 import { scoreReleaseMatch } from "../torbox/matcher.js";
 import {
@@ -117,18 +119,55 @@ export function mergeOkRuStream(existing = [], entry) {
   return [entry, ...okru, ...rest].slice(0, 10);
 }
 
+function archiveKeyForSportsDbEvent(ev) {
+  if (!/rugby/i.test(ev?.strSport || "rugby")) return "";
+  return /\bnrlw?\b|super league|rugby league|state of origin|league challenge cup/i.test(ev?.strLeague || "")
+    ? "rugby-league"
+    : "rugby-union";
+}
+
+/**
+ * Builds an in-memory pool of fresh TheSportsDB events (with 16:9 thumbnails) to match newly
+ * discovered Rugby24 games against: the latest results of every configured rugby league, plus the
+ * full rugby schedule of each new game's date. Only events that a stream is attached to get stored.
+ */
+export async function buildSportsDbPool(sportsDbClient, dates = [], { maxDays = 10 } = {}) {
+  const pool = { "rugby-union": {}, "rugby-league": {} };
+  if (!sportsDbClient) return pool;
+  const add = (archiveKey, ev) => {
+    if (ev?.idEvent && ev.strHomeTeam && ev.strAwayTeam && pool[archiveKey]) pool[archiveKey][ev.idEvent] = { event: ev };
+  };
+  for (const key of RUGBY24_ARCHIVE_KEYS) {
+    for (const league of ARCHIVE_SPORTS[key]?.leagues || []) {
+      if (!sportsDbClient.hasBudget(1)) return pool;
+      for (const ev of await sportsDbClient.fetchPastLeagueEvents(league.id)) {
+        if (!ev.strLeague) ev.strLeague = league.name;
+        add(key, ev);
+      }
+    }
+  }
+  for (const date of [...new Set(dates)].filter(Boolean).sort().reverse().slice(0, maxDays)) {
+    if (!sportsDbClient.hasBudget(1)) break;
+    for (const raw of await sportsDbClient.fetchEventsByDay(date, "rugby")) {
+      const ev = sanitizeEventRecord(raw);
+      add(archiveKeyForSportsDbEvent(ev), ev);
+    }
+  }
+  return pool;
+}
+
 /**
  * Moves streams from `r24-*` stand-in entries onto real TheSportsDB events that have since been
  * synced into the same bundle (e.g. after adding a premium SportsDB key), then deletes the stub.
  */
-export async function relinkRugby24Stubs(store, archiveKey, nowIso = new Date().toISOString()) {
+export async function relinkRugby24Stubs(store, archiveKey, nowIso = new Date().toISOString(), pool = {}) {
   const bundle = await store.getArchiveBundle(archiveKey);
   let relinked = 0;
   for (const [stubId, stub] of Object.entries(bundle)) {
     if (!stubId.startsWith("r24-") || !stub?.event) continue;
     const ev = stub.event;
     const target = findMatchingArchiveEvent(
-      bundle,
+      { ...pool, ...bundle },
       { homeTeam: ev.strHomeTeam, awayTeam: ev.strAwayTeam, dateEvent: ev.dateEvent },
       { excludeStubs: true },
     );
@@ -192,6 +231,12 @@ export async function backfillFromRugby24({
   };
   const nowIso = new Date(nowMs).toISOString();
 
+  const newMatches = matches.filter((m) => !knownPages.has(m.url));
+  const pool = newMatches.length
+    ? await buildSportsDbPool(sportsDbClient, newMatches.map((m) => m.dateEvent))
+    : { "rugby-union": {}, "rugby-league": {} };
+  stats.sportsDbPool = Object.keys(pool["rugby-union"]).length + Object.keys(pool["rugby-league"]).length;
+
   for (const match of matches) {
     if (knownPages.has(match.url)) {
       stats.skippedKnown += 1;
@@ -215,7 +260,7 @@ export async function backfillFromRugby24({
     }
 
     const bundle = bundles[match.archiveKey];
-    let found = findMatchingArchiveEvent(bundle, match);
+    let found = findMatchingArchiveEvent({ ...pool[match.archiveKey], ...bundle }, match);
     let event = found?.record?.event || null;
     let prevStreams = found?.record?.streams || [];
 
@@ -258,7 +303,7 @@ export async function backfillFromRugby24({
   // Re-attach earlier stand-in entries to real SportsDB events now present in KV.
   stats.relinked = 0;
   for (const key of RUGBY24_ARCHIVE_KEYS) {
-    stats.relinked += await relinkRugby24Stubs(store, key, nowIso);
+    stats.relinked += await relinkRugby24Stubs(store, key, nowIso, pool[key]);
   }
 
   // Clean documentary/DVD junk and enforce the rolling 365-day window.

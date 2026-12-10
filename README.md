@@ -15,17 +15,13 @@ Rugby Union and Rugby League / NRL matches play instantly from **Rugby24.net** r
 
 ## Catalogs Included (v2.2.0)
 
-- **12-Month Archive Rows (TheSportsDB + TorBox):**
-  - `Rugby Union (12m)` — Premiership Rugby, Top 14, URC, Champions Cup, Super Rugby, Six Nations, The Rugby Championship, Rugby World Cup
-  - `Rugby League (12m)` — NRL, Super League
-  - `UFC (12m)` — All numbered PPVs & Fight Nights
-  - `NBA (12m)`
-  - `NFL (12m)`
-  - `Cricket (12m)` — Big Bash League, IPL
-  - `Condensed & Highlights` — Condensed replays from My TorBox + matches with official YouTube highlights
-  - `My TorBox Sports Library` — Your live TorBox cloud downloads enriched with TheSportsDB artwork
-- **Recent (<30d) Sports Replay Companion Rows:**
-  - `Rugby (Recent)` + dedicated competition rows, `Basketball (Recent)`, `American Football (Recent)`, `UFC / MMA (Recent)`, and `Rugby Teams` / `Basketball Teams` / `Football Teams`
+- **12-Month Archive Rows (TheSportsDB + Rugby24/OK.ru + TorBox):**
+  - `Rugby Union (12m)`: genre picker lists every league present, including Super Rugby, Premiership Rugby, Top 14, URC, Champions Cup, Challenge Cup, Six Nations, Nations Championship, The Rugby Championship, Internationals, Rugby World Cup and Women's Rugby
+  - `Rugby League (12m)`: NRL, State of Origin, NRLW, Super League, Challenge Cup, Internationals
+  - `UFC (12m)`
+- **Recent (<30d) Sports Replay Companion Rows:** `Rugby (Recent)` + competition rows, `UFC / MMA (Recent)`, `Rugby Teams`
+
+NBA, NFL, Cricket, Condensed & Highlights and My TorBox Sports Library rows are no longer listed.
 
 ---
 

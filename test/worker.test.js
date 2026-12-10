@@ -457,17 +457,11 @@ test("pre-indexed NZBFinder archive streams serve /play/archive URLs with zero k
     },
   };
 
-  // 1. archive-nfl hides unplayable stub when playable matches exist
+  // 1-2. NFL and Condensed & Highlights rows are no longer listed or served
   const catRes = await handleFetch(new Request("https://addon.workers.dev/tok/catalog/movie/archive-nfl.json"), env, {}, deps);
-  const cat = await catRes.json();
-  assert.equal(cat.metas.length, 1);
-  assert.equal(cat.metas[0].id, "sportsdb:nzb-nfl-cowboys-seahawks-2026-12-08");
-
-  // 2. archive-condensed includes matches with pre-indexed condensed Usenet streams
+  assert.equal(catRes.status, 404);
   const condRes = await handleFetch(new Request("https://addon.workers.dev/tok/catalog/movie/archive-condensed.json"), env, {}, deps);
-  const cond = await condRes.json();
-  assert.equal(cond.metas.length, 1);
-  assert.equal(cond.metas[0].id, "sportsdb:nzb-nfl-cowboys-seahawks-2026-12-08");
+  assert.equal(condRes.status, 404);
 
   // 3. /stream emits /play/archive/... URLs with zero secrets exposed
   const streamRes = await handleFetch(
@@ -490,7 +484,8 @@ test("pre-indexed NZBFinder archive streams serve /play/archive URLs with zero k
   // 5. /health reports playable count
   const healthRes = await handleFetch(new Request("https://addon.workers.dev/tok/health"), env, {}, deps);
   const health = await healthRes.json();
-  assert.equal(health.archive12m.nfl.playable, 1);
+  assert.equal(health.archive12m.nfl, undefined); // NFL no longer listed
+  assert.ok(health.archive12m["rugby-union"]);
 });
 
 
@@ -567,6 +562,19 @@ test("Rugby24 OK.ru streams emit 1 instant /play/okru link and proxy 206 Range r
       throw new Error(`TorBox should not be called for OK.ru matches: ${href}`);
     },
   };
+
+  // Manifest: only the kept rows, and genres list every league present
+  const manifest = await (await handleFetch(new Request("https://addon.workers.dev/tok/manifest.json"), env, {}, deps)).json();
+  const ids = manifest.catalogs.map((c) => c.id);
+  for (const gone of ["archive-nba", "archive-nfl", "archive-cricket", "archive-condensed", "torbox-library"]) {
+    assert.ok(!ids.includes(gone), gone);
+  }
+  const unionGenres = manifest.catalogs.find((c) => c.id === "archive-rugby-union").extra.find((e) => e.name === "genre").options;
+  assert.ok(unionGenres.includes("Super Rugby") && unionGenres.includes("Top 14") && unionGenres.includes("Internationals"));
+
+  // Genre filter uses the friendly league name
+  const genreRes = await handleFetch(new Request("https://addon.workers.dev/tok/catalog/movie/archive-rugby-union/genre=Super%20Rugby.json"), env, {}, deps);
+  assert.equal((await genreRes.json()).metas.length, 2);
 
   // Catalog: strict newest-first by date
   const catRes = await handleFetch(new Request("https://addon.workers.dev/tok/catalog/movie/archive-rugby-union.json"), env, {}, deps);
