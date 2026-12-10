@@ -1,11 +1,8 @@
 name: Sync Rugby24 Instant Streams (OK.ru + SportsDB)
 
 on:
-  schedule:
-    # Every 30 minutes: pick up newly posted Rugby24 replays (last 3 days)
-    - cron: "*/30 * * * *"
-    # Daily 5:30am Sydney summer time (18:30 UTC; 4:30am during AEST winter): 7-day catch-up
-    - cron: "30 18 * * *"
+  # Rugby24.net returns 403 to GitHub's data-centre IPs, so scheduled syncs run on a Mac instead
+  # (scripts/mac-sync.sh). This workflow is kept for manual runs only.
   workflow_dispatch:
     inputs:
       days:
