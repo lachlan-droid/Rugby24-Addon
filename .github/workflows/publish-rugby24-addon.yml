@@ -1,37 +1,14 @@
-name: Refresh Rugby24 static Nuvio add-on
+name: Test and Deploy SportsDB Worker
 
 on:
   push:
     branches: [main]
+  pull_request:
   workflow_dispatch:
-  schedule:
-    - cron: "17 */6 * * *"
-
-concurrency:
-  group: rugby24-pages
-  cancel-in-progress: true
-
-permissions:
-  contents: write
-  pages: write
-  id-token: write
 
 jobs:
-  build-and-deploy:
+  test:
     runs-on: ubuntu-latest
-    env:
-      ADDON_TOKEN: ${{ secrets.ADDON_TOKEN }}
-      FIRECRAWL_API_KEY: ${{ secrets.FIRECRAWL_API_KEY }}
-      SKIP_LIVE_SOURCE: "false"
-      USE_FIRECRAWL: "false"
-      MAX_AGE_DAYS: "180"
-      MAX_SOURCE_PAGES: "1"
-      MAX_ITEMS: "20"
-      FIRECRAWL_MIN_INTERVAL_MS: "6500"
-      EMBED_RESOLVE_LIMIT: "25"
-      RUGBY24_BASE_URL: "https://rugby24.net/"
-      STATIC_VERSION: "0.1.${{ github.run_number }}"
-      SPORTSDB_MIN_INTERVAL_MS: "6500"
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -39,30 +16,36 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
 
-      - name: Generate static add-on files
-        run: node static/build-static.mjs
+      - name: Run unit tests
+        run: npm test
 
-      - name: Persist SportsDB thumbnail cache
+  deploy:
+    needs: test
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Deploy to Cloudflare Workers (when secrets are configured)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
-          git add static/sportsdb-thumbnails.json
-          if git diff --cached --quiet; then
-            echo "No thumbnail cache changes"
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID not set; skipping automatic deploy."
             exit 0
           fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -m "Update SportsDB thumbnail cache [skip ci]"
-          git push
-
-      - name: Configure GitHub Pages
-        uses: actions/configure-pages@v5
-
-      - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v3
-        with:
-          path: static/dist
-
-      - name: Deploy to GitHub Pages
-        uses: actions/deploy-pages@v4
+          if grep -q "REPLACE_WITH_YOUR_KV_NAMESPACE_ID" wrangler.toml; then
+            echo "Set your KV namespace id in wrangler.toml before enabling CI deploys."
+            exit 1
+          fi
+          npm ci
+          npx wrangler deploy

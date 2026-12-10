@@ -1,0 +1,11 @@
+# Copy to .dev.vars for local `npm run dev` testing. Never commit .dev.vars.
+# In production, set these with `npx wrangler secret put <NAME>`.
+
+# Required: Your personal Sports Replay manifest URL (from https://sports-replay.michaelrobgrove.workers.dev/configure)
+SPORTS_REPLAY_MANIFEST=https://sports-replay.michaelrobgrove.workers.dev/stremio/YOUR_TOKEN_HERE/manifest.json
+
+# Optional: Private path token so your addon URL is https://<worker>.workers.dev/<ADDON_TOKEN>/manifest.json
+ADDON_TOKEN=
+
+# Optional: Personal TheSportsDB API key (defaults to free key "123")
+SPORTSDB_API_KEY=123

@@ -1,18 +1,19 @@
 {
-  "name": "rugby24-nuvio-addon",
-  "version": "0.1.0",
+  "name": "sports-replay-sportsdb-addon",
+  "version": "1.0.0",
   "private": true,
-  "description": "Private Nuvio/Stremio catalog for an authorized Rugby24 archive.",
+  "description": "Cloudflare Worker companion metadata and catalog addon for Sports Replay + TheSportsDB on Nuvio TV.",
   "type": "module",
   "scripts": {
-    "start": "node src/server.js",
-    "build:static": "node static/build-static.mjs",
-    "trial:refresh": "node scripts/refresh-local.mjs",
-    "trial:serve": "node scripts/serve-static.mjs",
-    "trial": "node scripts/trial.mjs",
-    "test": "node --test"
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "test": "node --test",
+    "test:live": "node scripts/dry-run.mjs"
   },
   "engines": {
     "node": ">=20"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
   }
 }

@@ -1,0 +1,26 @@
+name = "sports-replay-sportsdb-addon"
+main = "src/worker.js"
+compatibility_date = "2026-01-01"
+workers_dev = true
+
+# Create this KV namespace once with:
+#   npx wrangler kv namespace create SPORTSDB_CACHE
+# Then replace the placeholder id below with the returned namespace id.
+[[kv_namespaces]]
+binding = "SPORTSDB_CACHE"
+id = "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"
+
+[triggers]
+# Background sync every 20 minutes to enrich new Sports Replay matches & teams
+crons = ["*/20 * * * *"]
+
+[vars]
+# Default free-tier key is "123". Override via `wrangler secret put SPORTSDB_API_KEY` if you have a Patreon/premium key.
+SPORTSDB_API_KEY = "123"
+SPORTSDB_API_BASE = "https://www.thesportsdb.com/api/v1/json"
+# Cap SportsDB lookups per cron run to stay comfortably under Cloudflare's 50-subrequest free limit & SportsDB's 30 req/min limit.
+SYNC_MAX_LOOKUPS_PER_RUN = "16"
+# Edge cache TTLs (seconds)
+CATALOG_CACHE_TTL_SECONDS = "300"
+META_CACHE_TTL_SECONDS = "900"
+POSTER_CACHE_TTL_SECONDS = "2592000"

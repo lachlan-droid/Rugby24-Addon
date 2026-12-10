@@ -1,117 +1,98 @@
-# Private Rugby24 Nuvio add-on
+# Sports Replay+ (SportsDB) — Nuvio TV Companion Addon
 
-This is a small Node 20 server that exposes Rugby24's dated replay archive using the Stremio/Nuvio add-on protocol.
+A free-tier **Cloudflare Worker** companion addon for **Nuvio TV** that enriches **Sports Replay | Powered By LowDefPirate** with real-time **TheSportsDB** artwork, team badges, competition rows, and clean match metadata — while keeping **Sports Replay + TorBox** untouched for stream playback.
 
-It provides:
+## What It Provides
 
-- latest and competition catalogs sorted newest publication date first;
-- Nuvio metadata pages with poster, date, duration when available, and a source-page link;
-- an external-page stream by default, which opens the authorized source page and its embedded player;
-- optional direct HLS output when an explicit signed HLS URL is present in the source page.
+- **Clean Nuvio TV catalogs & search (`movie` + `series`):**
+  - **Rugby** (`All Rugby` + dedicated competition rows: Premiership Rugby, Top 14, URC, Champions Cup, Challenge Cup, Six Nations, Nations Championship, Super Rugby, Rugby Internationals, Rugby League)
+  - **Basketball** (NBA, NCAA Men's Basketball, EuroLeague, WNBA)
+  - **American Football** (NFL, NCAA Football)
+  - **UFC / MMA**
+  - **Team Series** (`Rugby Teams`, `Basketball Teams`, `Football Teams`) with square team badge cards and enriched episode lists that preserve exact Sports Replay episode IDs
+- **Full TheSportsDB metadata cached in Cloudflare Workers KV:**
+  - Stores full event & team metadata across 7 bundled KV keys (staying far below Cloudflare's 1,000 writes/day free tier)
+  - Background Cron Trigger runs every 20 minutes to pre-enrich new games and teams
+  - On-demand fallback enriches brand-new items immediately if opened before the next cron tick
+- **Zero blank cards:** Uses TheSportsDB 16:9 `strThumb` artwork when available, and dynamically generates a crisp 1280×720 SVG match card with embedded team crests when an event thumbnail isn't uploaded yet
+- **Nuvio TV–native metadata:** Populates `posterShape` (`landscape` for matches, `square` for teams), `landscapePoster`, `background`, `logo` (competition crest), `genres`, `releaseInfo`, `behaviorHints.defaultVideoId`, and tuned `Cache-Control` headers
 
-The static deployment also publishes a metadata-only companion add-on for the separate Sports Replay stream add-on. It keeps the `sports-replay:` IDs unchanged, so Nuvio can use the reliable Sports Replay streams while displaying cleaned rugby titles, competition tags, dates, descriptions, and matched Rugby24 artwork.
+---
 
-The server does not download, store, proxy, or re-host video, and it does not automate any human-verification gate. Use it only where you have the rights and permission to access the source and its embedded providers.
+## 5-Minute Cloudflare Workers Setup (Free Tier)
 
-## Free GitHub Pages mode
-
-This repository also includes a static mode for free hosting. GitHub Actions rebuilds the catalog every six hours and GitHub Pages serves the generated manifest, catalog, metadata, and original-page stream files. The static mode does not need Node or Docker to stay running.
-
-1. Create a public GitHub repository and upload the contents of this folder, including `.github/workflows/publish-rugby24-addon.yml`.
-2. In the repository, open **Settings → Secrets and variables → Actions**.
-3. Add a repository secret named `ADDON_TOKEN` containing a long random value. Do not commit the token.
-4. Open **Settings → Pages**, set the source to **GitHub Actions**, and save.
-5. Open the **Actions** tab, choose **Refresh Rugby24 static Nuvio add-on**, and click **Run workflow**.
-6. After it completes, install this URL in Nuvio:
-
-```text
-https://YOUR-GITHUB-USER.github.io/YOUR-REPOSITORY/YOUR_ADDON_TOKEN/manifest.json
+### 1. Install dependencies & log in to Cloudflare
+```sh
+npm install
+npx wrangler login
 ```
 
-The workflow refreshes the Rugby24 home and league pages every six hours and publishes the newest 100 replay entries. GitHub Pages is public-by-URL, so the token is only a private-by-obscurity path; do not put sensitive data in the repository.
-
-For the Sports Replay stream add-on, install the companion metadata manifest as a second add-on:
-
-```text
-https://YOUR-GITHUB-USER.github.io/YOUR-REPOSITORY/YOUR_ADDON_TOKEN/sports-metadata/manifest.json
+### 2. Create the KV cache namespace
+```sh
+npx wrangler kv namespace create SPORTSDB_CACHE
 ```
+Copy the returned `id` and replace `REPLACE_WITH_YOUR_KV_NAMESPACE_ID` in `wrangler.toml`.
 
-Place the metadata companion above the original Sports Replay add-on in Nuvio's add-on order so its metadata takes priority.
-
-## Run locally
+### 3. Set your private Worker secrets
+Never commit your personal Sports Replay URL to git. Store it as a Worker secret:
 
 ```sh
-cd rugby24-nuvio-addon
-cp .env.example .env
-# Edit .env and set ADDON_TOKEN to a long random value.
-export $(grep -v '^#' .env | xargs)
+# Required: paste your personal manifest URL from Sports Replay (/configure)
+npx wrangler secret put SPORTS_REPLAY_MANIFEST
+
+# Optional (recommended): private path token so your Worker URL isn't guessable
+npx wrangler secret put ADDON_TOKEN
+
+# Optional: your personal/Patreon TheSportsDB API key (defaults to free key "123")
+npx wrangler secret put SPORTSDB_API_KEY
+```
+
+### 4. Deploy!
+```sh
+npm run deploy
+```
+
+Wrangler prints your Worker URL (e.g., `https://sports-replay-sportsdb-addon.<your-subdomain>.workers.dev`).
+
+Check cache status anytime at:
+```text
+https://sports-replay-sportsdb-addon.<your-subdomain>.workers.dev/<ADDON_TOKEN>/health
+```
+*(Omit `<ADDON_TOKEN>/` if you did not set `ADDON_TOKEN`.)*
+
+---
+
+## Install & Configure in Nuvio TV
+
+1. Keep your existing **Sports Replay | Powered By LowDefPirate** addon installed (it continues to provide all TorBox streams).
+2. In Nuvio TV, go to **Settings → Addons → Add Addon** and install:
+   ```text
+   https://sports-replay-sportsdb-addon.<your-subdomain>.workers.dev/<ADDON_TOKEN>/manifest.json
+   ```
+3. **Order matters:** Move **Sports Replay+ (SportsDB)** **above** **Sports Replay** in Nuvio's addon list so Nuvio uses this addon's metadata for all `sports-replay:` and `team.` items.
+4. *(Recommended)* In **Settings → Home Layout**, hide the raw Sports Replay home rows and keep only the enriched **Sports Replay+ (SportsDB)** rows you care about (e.g., `Rugby`, `Premiership Rugby`, `Top 14`, `Basketball`, `Rugby Teams`).
+
+---
+
+## Local Development & Testing
+
+```sh
+# Run unit tests (zero network calls)
 npm test
-npm start
+
+# Optional: configure local secrets in .dev.vars (gitignored)
+cp .dev.vars.example .dev.vars
+
+# Live dry-run check against Sports Replay + TheSportsDB (rugby, basketball, football, mma)
+npm run test:live -- rugby 10
+npm run test:live -- basketball 5
+
+# Run the Worker locally with Wrangler
+npm run dev
 ```
 
-Docker is also supported:
+## Optional Automated Deploys via GitHub Actions
 
-```sh
-docker build -t private-rugby24-nuvio-addon .
-docker run --rm -p 7000:7000 --env-file .env private-rugby24-nuvio-addon
-```
-
-For automatic restarts, use Docker Compose:
-
-```sh
-docker compose up -d --build
-```
-
-The included `docker-compose.yml` uses `restart: unless-stopped`, so the add-on starts again when Docker Desktop restarts or the Mac reboots. Stop it with `docker compose down`.
-
-The local manifest URL will be:
-
-```text
-http://127.0.0.1:7000/<ADDON_TOKEN>/manifest.json
-```
-
-## First-page local trial
-
-GitHub's hosted runner may receive a 403 from Rugby24 even when the site works in your normal Mac browser. This project includes a small local trial that fetches only the first Rugby24 page from your Mac connection, builds the static files, and serves them to Nuvio. Firecrawl is disabled and the trial refuses to use the old GitHub Pages catalogue as a fallback, so a failed live fetch is obvious.
-
-```sh
-cd rugby24-nuvio-addon
-cp .env.example .env
-# Edit .env and set ADDON_TOKEN to the same private token used for your add-on.
-npm run trial
-```
-
-The command prints a local manifest URL like:
-
-```text
-http://127.0.0.1:7100/<ADDON_TOKEN>/manifest.json
-```
-
-On another device on the same Wi-Fi, replace `127.0.0.1` with your Mac's LAN IP, for example `http://192.168.1.20:7100/<ADDON_TOKEN>/manifest.json`. Leave the terminal running while testing. The trial only covers the first source page and up to 20 replay entries; it does not crawl 180 pages or discover torrents.
-
-If the trial reports HTTP 403 or says no live entries were available, Rugby24 is blocking command-line access from that Mac path too. In that case, stop there and we can add an authorized browser/session or re-enable Firecrawl later; Nuvio will not show a real incoming stream until the source page and its authorized player links can be fetched.
-
-## Sports Replay metadata
-
-The metadata companion reads the Rugby movie catalogue from the Sports Replay add-on and uses TheSportsDB for event titles, dates, competition names, and artwork where a dated home/away match can be matched. The Sports Replay add-on continues to provide the stream entries. The public demo key can be rate-limited; set `SPORTSDB_API_KEY` in `.env` to your own key if you have one. Refresh requests are spaced to respect the documented free API rate limit, and a 429 response stops further SportsDB calls for that refresh while preserving the existing Sports Replay metadata.
-
-For the simpler Rugby-only setup, install the standalone SportsDB manifest below. It provides uniquely named Rugby and competition rows, while the installed Sports Replay add-on continues to provide the streams:
-
-```text
-https://YOUR-GITHUB-USER.github.io/YOUR-REPOSITORY/YOUR_ADDON_TOKEN/sportsdb/manifest.json
-```
-
-The current trial is filtered to `Nations Championship` items only. Change `SPORTSDB_COMPETITION_FILTER` to expand the trial later.
-
-Nuvio must be able to reach the URL. A phone or TV usually cannot reach `localhost` on your Mac; for local testing use your Mac's LAN IP, for example `http://192.168.1.20:7000/<ADDON_TOKEN>/manifest.json`, with the device on the same network. For a persistent private add-on, deploy this folder to a small HTTPS Node host and keep `ADDON_TOKEN` secret.
-
-## Install in Nuvio
-
-1. Start the server.
-2. Copy the manifest URL from the server log.
-3. In Nuvio, open the add-on manager and paste the manifest URL.
-4. Open `Private Rugby24 Archive` and check `Latest rugby replays`.
-
-## Playback mode
-
-`STREAM_MODE=external` is the recommended default because the source page controls its own embed and signed URLs. `STREAM_MODE=direct` adds a direct HLS candidate when one is explicitly present in the fetched page; signed upstream URLs can expire or be tied to the fetching IP, so this mode is not guaranteed to work in every Nuvio client.
+To auto-deploy whenever you push to `main`:
+1. Make sure your real KV namespace `id` is set in `wrangler.toml`.
+2. Add `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` to your GitHub repository's **Settings → Secrets and variables → Actions**.
