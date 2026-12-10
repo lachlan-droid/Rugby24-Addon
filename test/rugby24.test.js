@@ -227,3 +227,38 @@ test("backfillFromRugby24 links SportsDB events, creates stubs, skips known page
   assert.ok(!union["nzb-rugby-union-golden-cobra"]);
   assert.ok(!union.old);
 });
+
+test("relinkRugby24Stubs moves OK.ru streams from r24 stubs onto real SportsDB events", async () => {
+  const { relinkRugby24Stubs } = await import("../src/rugby24/backfill.js");
+  const kv = createMockKv({
+    "archive:rugby-union": {
+      "r24-sale-sharks-exeter-chiefs-2026-12-06": {
+        status: "matched",
+        schemaVersion: 1,
+        event: { idEvent: "r24-sale-sharks-exeter-chiefs-2026-12-06", strHomeTeam: "Sale Sharks", strAwayTeam: "Exeter Chiefs", dateEvent: "2026-12-06" },
+        streams: [{ kind: "okru", videoId: "16771191147220", pageUrl: "p1" }],
+      },
+      "2500001": {
+        status: "matched",
+        schemaVersion: 1,
+        event: { idEvent: "2500001", strHomeTeam: "Sale Sharks", strAwayTeam: "Exeter Chiefs", dateEvent: "2026-12-06", strThumb: "https://r2.thesportsdb.com/sale.jpg" },
+        streams: [{ title: "nzb", url: "u" }],
+      },
+      "r24-unmatched-2026-12-06": {
+        status: "matched",
+        schemaVersion: 1,
+        event: { idEvent: "r24-unmatched-2026-12-06", strHomeTeam: "Lions", strAwayTeam: "Bulls", dateEvent: "2026-12-05" },
+        streams: [{ kind: "okru", videoId: "16749771360980", pageUrl: "p2" }],
+      },
+    },
+  });
+  const store = new KvBundleStore(kv);
+  assert.equal(await relinkRugby24Stubs(store, "rugby-union"), 1);
+  await store.flush();
+  const union = kv.dump()["archive:rugby-union"];
+  assert.ok(!union["r24-sale-sharks-exeter-chiefs-2026-12-06"]);
+  assert.equal(union["2500001"].streams[0].videoId, "16771191147220");
+  assert.equal(union["2500001"].streams[1].title, "nzb");
+  assert.equal(union["2500001"].event.strThumb, "https://r2.thesportsdb.com/sale.jpg");
+  assert.ok(union["r24-unmatched-2026-12-06"]);
+});

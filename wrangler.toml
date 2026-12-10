@@ -15,8 +15,8 @@ id = "9356a4c4a2b348578c2a024b6f475653"
 crons = ["*/20 * * * *"]
 
 [vars]
-# Default free-tier key is "123". Override via `wrangler secret put SPORTSDB_API_KEY` if you have a Patreon/premium key.
-SPORTSDB_API_KEY = "123"
+# SPORTSDB_API_KEY defaults to the free-tier key "123" in code.
+# For a Patreon/premium key run `npx wrangler secret put SPORTSDB_API_KEY` (it cannot also be listed here).
 SPORTSDB_API_BASE = "https://www.thesportsdb.com/api/v1/json"
 # Cap SportsDB lookups per cron run to stay comfortably under Cloudflare's 50-subrequest free limit & SportsDB's 30 req/min limit.
 SYNC_MAX_LOOKUPS_PER_RUN = "16"

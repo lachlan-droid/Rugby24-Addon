@@ -47,12 +47,13 @@ export function selectRugby24Matches(sitemapEntries = [], { days = 365, fullOnly
 }
 
 /** Finds the archive record (SportsDB preferred over stubs) for the same fixture within ±2 days. */
-export function findMatchingArchiveEvent(bundle = {}, match) {
+export function findMatchingArchiveEvent(bundle = {}, match, { excludeStubs = false } = {}) {
   const title = `${match.homeTeam} v ${match.awayTeam}`;
   let best = null;
   for (const [id, rec] of Object.entries(bundle || {})) {
     const ev = rec?.event;
     if (!ev?.strHomeTeam || !ev?.strAwayTeam) continue;
+    if (excludeStubs && /^(?:nzb|r24)-/.test(id)) continue;
     const gap = daysBetween(ev.dateEvent, match.dateEvent);
     if (gap > 2) continue;
     const score = scoreReleaseMatch(title, ev, "rugby");
@@ -114,6 +115,34 @@ export function mergeOkRuStream(existing = [], entry) {
   const okru = others.filter((s) => s?.kind === "okru");
   const rest = others.filter((s) => s?.kind !== "okru");
   return [entry, ...okru, ...rest].slice(0, 10);
+}
+
+/**
+ * Moves streams from `r24-*` stand-in entries onto real TheSportsDB events that have since been
+ * synced into the same bundle (e.g. after adding a premium SportsDB key), then deletes the stub.
+ */
+export async function relinkRugby24Stubs(store, archiveKey, nowIso = new Date().toISOString()) {
+  const bundle = await store.getArchiveBundle(archiveKey);
+  let relinked = 0;
+  for (const [stubId, stub] of Object.entries(bundle)) {
+    if (!stubId.startsWith("r24-") || !stub?.event) continue;
+    const ev = stub.event;
+    const target = findMatchingArchiveEvent(
+      bundle,
+      { homeTeam: ev.strHomeTeam, awayTeam: ev.strAwayTeam, dateEvent: ev.dateEvent },
+      { excludeStubs: true },
+    );
+    if (!target) continue;
+    let streams = target.record.streams || [];
+    for (const s of [...(stub.streams || [])].reverse()) {
+      streams = s?.kind === "okru" ? mergeOkRuStream(streams, s) : [...streams, s];
+    }
+    await store.setArchiveEvent(archiveKey, "rugby", target.record.event, nowIso, streams.slice(0, 10));
+    delete bundle[stubId];
+    store.recordDelete(archiveBundleKey(archiveKey), stubId);
+    relinked += 1;
+  }
+  return relinked;
 }
 
 /**
@@ -224,6 +253,12 @@ export async function backfillFromRugby24({
       log(`  ...saved ${stats.stored} matches to KV`);
     }
     log(`[${match.archiveKey}] ${match.dateEvent} ${match.title} -> ${event.idEvent} (ok.ru ${videoId})`);
+  }
+
+  // Re-attach earlier stand-in entries to real SportsDB events now present in KV.
+  stats.relinked = 0;
+  for (const key of RUGBY24_ARCHIVE_KEYS) {
+    stats.relinked += await relinkRugby24Stubs(store, key, nowIso);
   }
 
   // Clean documentary/DVD junk and enforce the rolling 365-day window.
