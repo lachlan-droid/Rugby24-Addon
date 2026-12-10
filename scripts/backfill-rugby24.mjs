@@ -3,6 +3,7 @@
 //   node scripts/backfill-rugby24.mjs --days=365            # full 12-month backfill
 //   node scripts/backfill-rugby24.mjs --days=7              # fast incremental (6h GitHub Action)
 //   node scripts/backfill-rugby24.mjs --days=30 --enrich=200 --slow   # one-off: SportsDB posters for the last 30 days
+//   node scripts/backfill-rugby24.mjs --days=7 --per-league=30 --enrich=400 --slow   # last 30 games of every genre
 //   options: --refresh-days=N (default min(days,30)), --max-pages=N, --include-highlights
 //
 // Requires CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID (KV namespace id is read from wrangler.toml
@@ -89,6 +90,7 @@ const maxSportsDbLookups = Math.max(Number(getArgValue("--enrich", "25")) || 0, 
 const maxPages = Math.max(Number(getArgValue("--max-pages", "0")) || 0, 0) || Infinity;
 const delayMs = Math.max(Number(getArgValue("--delay-ms", "400")) || 0, 0);
 const fullOnly = !process.argv.includes("--include-highlights");
+const perLeagueRecent = Math.max(Number(getArgValue("--per-league", "0")) || 0, 0);
 const refreshDays = Math.min(Math.max(Number(getArgValue("--refresh-days", String(Math.min(days, 30)))) || 0, 0), 365);
 
 const kvBase = `https://api.cloudflare.com/client/v4/accounts/${accountId}/storage/kv/namespaces/${namespaceId}/values`;
@@ -135,6 +137,7 @@ const stats = await backfillFromRugby24({
   maxPages,
   maxSportsDbLookups,
   refreshDays,
+  perLeagueRecent,
   log: (line) => console.log(line),
 });
 

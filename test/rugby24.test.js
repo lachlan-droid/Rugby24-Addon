@@ -394,3 +394,30 @@ test("refreshRecentArtwork upgrades the last 30 days only: stand-ins relinked, l
   assert.equal(union["2700001"].event.strEvent, "Sale Sharks vs Exeter Chiefs");
   assert.ok(union["r24-old-2026-09-01"], "older than 30 days is left alone");
 });
+
+test("per-genre selection: newest N playable games per league, skipping ones that already have posters", async () => {
+  const { findRecordsNeedingArtwork, recentGamesPerLeague } = await import("../src/rugby24/backfill.js");
+  const union = {};
+  const add = (id, league, date, thumb) => {
+    union[id] = { event: { idEvent: id, strLeague: league, dateEvent: date, strHomeTeam: "A", strAwayTeam: "B", strThumb: thumb }, streams: [{ kind: "okru", videoId: "1234567" }] };
+  };
+  // Super Rugby: 4 games, newest has a poster
+  add("100", "Super Rugby", "2026-06-12", "https://t/1.jpg");
+  add("r24-sr-2", "Super Rugby", "2026-06-05", "");
+  add("r24-sr-3", "Super Rugby", "2026-05-29", "");
+  add("r24-sr-4", "Super Rugby", "2026-05-22", "");
+  // Top 14 (SportsDB name): 1 linked game without thumbnail
+  add("200", "French Top 14", "2026-11-28", "");
+  // Not playable: ignored
+  union["r24-noplay"] = { event: { idEvent: "r24-noplay", strLeague: "Super Rugby", dateEvent: "2026-06-13" } };
+
+  const bundles = { "rugby-union": union, "rugby-league": {} };
+  const groups = recentGamesPerLeague(bundles, 3);
+  const sr = groups.find((g) => g.league === "Super Rugby");
+  assert.deepEqual(sr.games.map((g) => g.id), ["100", "r24-sr-2", "r24-sr-3"]);
+  assert.ok(groups.some((g) => g.league === "Top 14"));
+
+  const todo = findRecordsNeedingArtwork(bundles, 0, NOW, { perLeagueRecent: 3 }).map((x) => x.id).sort();
+  assert.deepEqual(todo, ["200", "r24-sr-2", "r24-sr-3"]);
+  assert.deepEqual(findRecordsNeedingArtwork(bundles, 0, NOW).map((x) => x.id), []);
+});

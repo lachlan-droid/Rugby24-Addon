@@ -1,6 +1,6 @@
 import { normalizeKey } from "../sportsdb/aliases.js";
 import { isWithinLast12Months } from "../sportsdb/archive.js";
-import { ARCHIVE_SPORTS } from "../sportsdb/leagues.js";
+import { ARCHIVE_SPORTS, displayLeagueName } from "../sportsdb/leagues.js";
 import { sanitizeEventRecord } from "../sportsdb/client.js";
 import { archiveBundleKey } from "../cache/store.js";
 import { scoreReleaseMatch } from "../torbox/matcher.js";
@@ -215,13 +215,50 @@ export async function relinkRugby24Stubs(store, archiveKey, nowIso = new Date().
 
 const isStubId = (id) => /^(?:r24|nzb)-/.test(String(id || ""));
 
-/** Records from the last `refreshDays` days that still lack real TheSportsDB artwork. */
-export function findRecordsNeedingArtwork(bundles, refreshDays, nowMs = Date.now()) {
+const needsArtwork = (id, rec) => isStubId(id) || !rec?.event?.strThumb;
+
+/** The `perLeague` most recent playable games in each genre (archive row + league), newest first. */
+export function recentGamesPerLeague(bundles, perLeague) {
+  const groups = new Map();
+  for (const key of RUGBY24_ARCHIVE_KEYS) {
+    for (const [id, rec] of Object.entries(bundles[key] || {})) {
+      if (!rec?.event?.dateEvent || !(rec.streams || []).length) continue;
+      const league = displayLeagueName(rec.event, key);
+      const groupKey = `${key}|${league}`;
+      if (!groups.has(groupKey)) groups.set(groupKey, { archiveKey: key, league, games: [] });
+      groups.get(groupKey).games.push({ archiveKey: key, id, rec });
+    }
+  }
+  for (const g of groups.values()) {
+    g.games.sort((a, b) => b.rec.event.dateEvent.localeCompare(a.rec.event.dateEvent));
+    g.games = g.games.slice(0, perLeague);
+  }
+  return [...groups.values()].sort((a, b) => a.archiveKey.localeCompare(b.archiveKey) || a.league.localeCompare(b.league));
+}
+
+/**
+ * Games still lacking real TheSportsDB artwork: those from the last `refreshDays` days, plus (when
+ * `perLeagueRecent` > 0) any among the most recent N games of every genre. Games with posters are skipped.
+ */
+export function findRecordsNeedingArtwork(bundles, refreshDays, nowMs = Date.now(), { perLeagueRecent = 0 } = {}) {
   const out = [];
+  const seen = new Set();
+  const push = (item) => {
+    const k = `${item.archiveKey}|${item.id}`;
+    if (!seen.has(k)) {
+      seen.add(k);
+      out.push(item);
+    }
+  };
   for (const key of RUGBY24_ARCHIVE_KEYS) {
     for (const [id, rec] of Object.entries(bundles[key] || {})) {
       if (!rec?.event || !isWithinDays(rec.event.dateEvent, refreshDays, nowMs)) continue;
-      if (isStubId(id) || !rec.event.strThumb) out.push({ archiveKey: key, id, rec });
+      if (needsArtwork(id, rec)) push({ archiveKey: key, id, rec });
+    }
+  }
+  if (perLeagueRecent > 0) {
+    for (const group of recentGamesPerLeague(bundles, perLeagueRecent)) {
+      for (const item of group.games) if (needsArtwork(item.id, item.rec)) push(item);
     }
   }
   return out;
@@ -241,6 +278,7 @@ export async function refreshRecentArtwork({
   nowIso = new Date(nowMs).toISOString(),
   log = () => {},
   flushEvery = 10,
+  perLeagueRecent = 0,
 }) {
   const result = { relinked: 0, thumbsUpdated: 0, lookups: 0 };
   let changes = 0;
@@ -259,9 +297,15 @@ export async function refreshRecentArtwork({
   for (const key of RUGBY24_ARCHIVE_KEYS) bundles[key] = await store.getArchiveBundle(key);
   const canLookup = () => sportsDbClient && result.lookups < maxLookups && sportsDbClient.hasBudget(1);
 
-  const todo = findRecordsNeedingArtwork(bundles, refreshDays, nowMs);
+  if (perLeagueRecent > 0) {
+    for (const g of recentGamesPerLeague(bundles, perLeagueRecent)) {
+      const missing = g.games.filter((x) => needsArtwork(x.id, x.rec)).length;
+      log(`${g.league} (${g.archiveKey}): ${g.games.length} most recent, ${g.games.length - missing} have posters, ${missing} to check`);
+    }
+  }
+  const todo = findRecordsNeedingArtwork(bundles, refreshDays, nowMs, { perLeagueRecent });
   if (result.relinked) log(`Matched ${result.relinked} games to TheSportsDB from recent results`);
-  log(`Checking ${todo.length} games from the last ${refreshDays} days without TheSportsDB artwork...`);
+  log(`Checking ${todo.length} games without TheSportsDB artwork...`);
   let n = 0;
   for (const { archiveKey, id, rec } of todo) {
     n += 1;
@@ -339,6 +383,7 @@ export async function backfillFromRugby24({
   flushEvery = 10,
   poolLeagueResults = true,
   maxLastmodAgeDays = null,
+  perLeagueRecent = 0,
   nowMs = Date.now(),
   log = () => {},
 } = {}) {
@@ -373,7 +418,7 @@ export async function backfillFromRugby24({
   const nowIso = new Date(nowMs).toISOString();
 
   const newMatches = matches.filter((m) => !knownPages.has(m.url));
-  const needingArtwork = findRecordsNeedingArtwork(bundles, refreshDays, nowMs);
+  const needingArtwork = findRecordsNeedingArtwork(bundles, refreshDays, nowMs, { perLeagueRecent });
   const poolDates = [...newMatches.map((m) => m.dateEvent), ...needingArtwork.map((r) => r.rec.event.dateEvent)];
   const pool = poolDates.length
     ? await buildSportsDbPool(sportsDbClient, poolDates, { log, includeLeagueResults: poolLeagueResults, maxDays: poolLeagueResults ? 31 : 4 })
@@ -457,6 +502,7 @@ export async function backfillFromRugby24({
     maxLookups: Math.max(maxSportsDbLookups - stats.sportsDbLookups, 0),
     log,
     flushEvery,
+    perLeagueRecent,
   });
   stats.relinked = artwork.relinked;
   stats.thumbsUpdated = artwork.thumbsUpdated;
@@ -465,6 +511,7 @@ export async function backfillFromRugby24({
     Object.fromEntries(await Promise.all(RUGBY24_ARCHIVE_KEYS.map(async (k) => [k, await store.getArchiveBundle(k)]))),
     refreshDays,
     nowMs,
+    { perLeagueRecent },
   );
   stats.recentMissingArtwork = stillMissing.length;
   for (const { archiveKey, rec } of stillMissing) {
