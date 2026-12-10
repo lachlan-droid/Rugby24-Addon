@@ -300,7 +300,8 @@ export async function refreshRecentArtwork({
   if (perLeagueRecent > 0) {
     for (const g of recentGamesPerLeague(bundles, perLeagueRecent)) {
       const missing = g.games.filter((x) => needsArtwork(x.id, x.rec)).length;
-      log(`${g.league} (${g.archiveKey}): ${g.games.length} most recent, ${g.games.length - missing} have posters, ${missing} to check`);
+      const linkedNoThumb = g.games.filter((x) => !isStubId(x.id) && !x.rec.event.strThumb).length;
+      log(`${g.league} (${g.archiveKey}): ${g.games.length} most recent, ${g.games.length - missing} have posters, ${linkedNoThumb} linked without a TheSportsDB image, ${missing - linkedNoThumb} not linked`);
     }
   }
   const todo = findRecordsNeedingArtwork(bundles, refreshDays, nowMs, { perLeagueRecent });
@@ -514,8 +515,11 @@ export async function backfillFromRugby24({
     { perLeagueRecent },
   );
   stats.recentMissingArtwork = stillMissing.length;
-  for (const { archiveKey, rec } of stillMissing) {
-    log(`  no SportsDB artwork yet: [${archiveKey}] ${rec.event.dateEvent} ${rec.event.strEvent}`);
+  stats.missingNotLinked = stillMissing.filter((x) => isStubId(x.id)).length;
+  stats.missingLinkedNoImage = stillMissing.length - stats.missingNotLinked;
+  for (const { archiveKey, id, rec } of stillMissing) {
+    const why = isStubId(id) ? "NOT FOUND on TheSportsDB" : "linked, but TheSportsDB has no image";
+    log(`  no poster: [${archiveKey}] [${displayLeagueName(rec.event, archiveKey)}] ${rec.event.dateEvent} ${rec.event.strEvent} -> ${why}`);
   }
 
   // Clean documentary/DVD junk and enforce the rolling 365-day window.
