@@ -32,10 +32,13 @@ export function isWithinDays(dateEvent, days, nowMs = Date.now()) {
 }
 
 /** Filters parsed sitemap entries down to recent, real full-match replays (newest first). */
-export function selectRugby24Matches(sitemapEntries = [], { days = 365, fullOnly = true, nowMs = Date.now() } = {}) {
+export function selectRugby24Matches(sitemapEntries = [], { days = 365, fullOnly = true, nowMs = Date.now(), maxLastmodAgeDays = null } = {}) {
   const seen = new Set();
   const out = [];
+  // Cheap pre-filter (used inside the Worker to stay within CPU limits): skip pages not modified recently
+  const lastmodCutoff = maxLastmodAgeDays ? new Date(nowMs - maxLastmodAgeDays * DAY_MS).toISOString().slice(0, 10) : "";
   for (const entry of sitemapEntries) {
+    if (lastmodCutoff && entry.lastmod && entry.lastmod.slice(0, 10) < lastmodCutoff) continue;
     const parsed = parseRugby24Url(entry.url, { lastmod: entry.lastmod });
     if (parsed.isJunk) continue;
     if (!parsed.homeTeam || !parsed.awayTeam) continue;
@@ -133,13 +136,13 @@ function archiveKeyForSportsDbEvent(ev) {
  * discovered Rugby24 games against: the latest results of every configured rugby league, plus the
  * full rugby schedule of each new game's date. Only events that a stream is attached to get stored.
  */
-export async function buildSportsDbPool(sportsDbClient, dates = [], { maxDays = 31, log = () => {} } = {}) {
+export async function buildSportsDbPool(sportsDbClient, dates = [], { maxDays = 31, log = () => {}, includeLeagueResults = true } = {}) {
   const pool = { "rugby-union": {}, "rugby-league": {} };
   if (!sportsDbClient) return pool;
   const add = (archiveKey, ev) => {
     if (ev?.idEvent && ev.strHomeTeam && ev.strAwayTeam && pool[archiveKey]) pool[archiveKey][ev.idEvent] = { event: ev };
   };
-  for (const key of RUGBY24_ARCHIVE_KEYS) {
+  for (const key of includeLeagueResults ? RUGBY24_ARCHIVE_KEYS : []) {
     for (const league of ARCHIVE_SPORTS[key]?.leagues || []) {
       if (!sportsDbClient.hasBudget(1)) return pool;
       log(`TheSportsDB: latest results for ${league.name}...`);
@@ -334,12 +337,14 @@ export async function backfillFromRugby24({
   maxSportsDbLookups = 0,
   refreshDays = 30,
   flushEvery = 10,
+  poolLeagueResults = true,
+  maxLastmodAgeDays = null,
   nowMs = Date.now(),
   log = () => {},
 } = {}) {
   const sitemapXml = await fetchText(RUGBY24_SITEMAP_URL);
   const entries = parseSitemapXml(sitemapXml);
-  const matches = selectRugby24Matches(entries, { days, fullOnly, nowMs });
+  const matches = selectRugby24Matches(entries, { days, fullOnly, nowMs, maxLastmodAgeDays });
 
   const bundles = {};
   const knownPages = new Set();
@@ -371,7 +376,7 @@ export async function backfillFromRugby24({
   const needingArtwork = findRecordsNeedingArtwork(bundles, refreshDays, nowMs);
   const poolDates = [...newMatches.map((m) => m.dateEvent), ...needingArtwork.map((r) => r.rec.event.dateEvent)];
   const pool = poolDates.length
-    ? await buildSportsDbPool(sportsDbClient, poolDates, { log })
+    ? await buildSportsDbPool(sportsDbClient, poolDates, { log, includeLeagueResults: poolLeagueResults, maxDays: poolLeagueResults ? 31 : 4 })
     : { "rugby-union": {}, "rugby-league": {} };
   stats.sportsDbPool = Object.keys(pool["rugby-union"]).length + Object.keys(pool["rugby-league"]).length;
 

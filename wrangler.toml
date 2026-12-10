@@ -12,7 +12,9 @@ id = "9356a4c4a2b348578c2a024b6f475653"
 
 [triggers]
 # Background sync every 20 minutes to enrich new Sports Replay matches & teams
-crons = ["*/20 * * * *"]
+# */20: SportsDB enrichment. 15,45: Rugby24 sync (new games + posters, last 3 days).
+# 30 18 * * *: daily Rugby24 catch-up at 5:30am Sydney summer time (4:30am in winter), last 7 days.
+crons = ["*/20 * * * *", "15,45 * * * *", "30 18 * * *"]
 
 [vars]
 # SPORTSDB_API_KEY defaults to the free-tier key "123" in code.
