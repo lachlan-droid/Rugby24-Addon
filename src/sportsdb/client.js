@@ -134,7 +134,7 @@ export class SportsDbClient {
   } = {}) {
     this.apiKey = String(apiKey || "123").trim();
     this.apiBase = String(apiBase || DEFAULT_API_BASE).replace(/\/$/, "");
-    this.fetchImpl = fetchImpl;
+    this.fetchImpl = (...args) => fetchImpl(...args);
     this.maxSubrequests = maxSubrequests;
     this.minIntervalMs = Math.max(Number(minIntervalMs || 0), 0);
     this.enableWebsiteFallback = enableWebsiteFallback;

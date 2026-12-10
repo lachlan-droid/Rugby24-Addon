@@ -15,7 +15,7 @@ export class SportsReplayClient {
     edgeCacheTtlSeconds = 300,
   } = {}) {
     this.baseUrl = sportsReplayBaseUrl(manifestUrl);
-    this.fetchImpl = fetchImpl;
+    this.fetchImpl = (...args) => fetchImpl(...args);
     this.cacheStorage = cacheStorage;
     this.edgeCacheTtlSeconds = edgeCacheTtlSeconds;
   }
