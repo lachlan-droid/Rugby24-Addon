@@ -47,16 +47,3 @@ jobs:
           ENRICH="${{ github.event.inputs.enrich || '2' }}"
           node scripts/backfill-nzbfinder.mjs "$SPORT" "--days=$DAYS" "--enrich=$ENRICH"
 
-      - name: Sync Rugby24.net -> OK.ru instant streams (Rugby Union + NRL)
-        if: ${{ !github.event.inputs.sport || github.event.inputs.sport == 'all' || github.event.inputs.sport == 'rugby-union' || github.event.inputs.sport == 'rugby-league' }}
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          SPORTSDB_API_KEY: ${{ secrets.SPORTSDB_API_KEY }}
-        run: |
-          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
-            echo "Secrets CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID not configured yet; skipping."
-            exit 0
-          fi
-          DAYS="${{ github.event.inputs.days || '7' }}"
-          node scripts/backfill-rugby24.mjs "--days=$DAYS" --enrich=10

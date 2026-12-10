@@ -121,7 +121,9 @@ export function mergeOkRuStream(existing = [], entry) {
 
 function archiveKeyForSportsDbEvent(ev) {
   if (!/rugby/i.test(ev?.strSport || "rugby")) return "";
-  return /\bnrlw?\b|super league|rugby league|state of origin|league challenge cup/i.test(ev?.strLeague || "")
+  const league = ev?.strLeague || "";
+  if (/league one|japan rugby/i.test(league)) return "rugby-union";
+  return /\bnrlw?\b|super league|rugby league|state of origin|league challenge cup/i.test(league)
     ? "rugby-league"
     : "rugby-union";
 }
@@ -154,6 +156,28 @@ export async function buildSportsDbPool(sportsDbClient, dates = [], { maxDays = 
     }
   }
   return pool;
+}
+
+/** Re-parses each `r24-*` entry's Rugby24 page and moves it to the correct archive row / league. */
+export async function refileRugby24Stubs(store, nowIso = new Date().toISOString()) {
+  let moved = 0;
+  for (const fromKey of RUGBY24_ARCHIVE_KEYS) {
+    const bundle = await store.getArchiveBundle(fromKey);
+    for (const [id, rec] of Object.entries(bundle)) {
+      if (!id.startsWith("r24-") || !rec?.event) continue;
+      const pageUrl = (rec.streams || []).find((s) => s?.kind === "okru" && s.pageUrl)?.pageUrl;
+      if (!pageUrl) continue;
+      const parsed = parseRugby24Url(pageUrl);
+      const leagueChanged = parsed.league !== "Rugby Union" && parsed.league !== rec.event.strLeague;
+      if (parsed.archiveKey === fromKey && !leagueChanged) continue;
+      const event = { ...rec.event, strLeague: parsed.league !== "Rugby Union" ? parsed.league : rec.event.strLeague };
+      delete bundle[id];
+      store.recordDelete(archiveBundleKey(fromKey), id);
+      await store.setArchiveEvent(parsed.archiveKey, "rugby", event, nowIso, rec.streams);
+      moved += 1;
+    }
+  }
+  return moved;
 }
 
 /**
@@ -299,6 +323,9 @@ export async function backfillFromRugby24({
     }
     log(`[${match.archiveKey}] ${match.dateEvent} ${match.title} -> ${event.idEvent} (ok.ru ${videoId})`);
   }
+
+  // Move stand-in entries filed under the wrong row (e.g. Japan Rugby League One once landed in Rugby League).
+  stats.refiled = await refileRugby24Stubs(store, nowIso);
 
   // Re-attach earlier stand-in entries to real SportsDB events now present in KV.
   stats.relinked = 0;

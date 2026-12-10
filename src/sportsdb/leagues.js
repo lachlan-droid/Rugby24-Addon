@@ -118,6 +118,7 @@ export const LEAGUE_GENRE_ORDER = {
     "The Rugby Championship",
     "Internationals",
     "Rugby World Cup",
+    "Japan Rugby League One",
     "Women's Rugby",
   ],
   "rugby-league": ["NRL", "State of Origin", "NRLW", "Super League", "Challenge Cup", "Internationals"],
@@ -125,6 +126,7 @@ export const LEAGUE_GENRE_ORDER = {
 };
 
 const UNION_LEAGUE_RULES = [
+  [/league one|japan rugby/i, "Japan Rugby League One"],
   [/women|womens|w6n|wxv|aupiki|premiership women/i, "Women's Rugby"],
   [/\bsuper rugby\b/i, "Super Rugby"],
   [/\burc\b|united rugby/i, "URC"],

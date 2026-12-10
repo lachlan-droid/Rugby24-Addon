@@ -17,6 +17,8 @@ const MONTHS = {
 
 // Ordered: first match wins. `league` is the TheSportsDB league name used by the archive catalogs (genre filter).
 const COMPETITIONS = [
+  // Must precede the rugby league rules: "Japan Rugby League One" is a rugby UNION competition
+  { re: /\bjapan rugby league one\b|\bleague one\b|\bjapan rugby\b|\bjrlo\b/, name: "Japan Rugby League One", league: "Japan Rugby League One", archiveKey: "rugby-union" },
   { re: /\bnrlw\b/, name: "NRLW", league: "NRLW", archiveKey: "rugby-league" },
   { re: /\bstate of origin\b/, name: "State of Origin", league: "State of Origin", archiveKey: "rugby-league" },
   { re: /\bnrl\b/, name: "NRL", league: "NRL", archiveKey: "rugby-league" },
@@ -151,7 +153,7 @@ export function parseRugby24Url(url = "", { lastmod = "" } = {}) {
     homeTeam = vs[1]
       .replace(/^(?:.*?\b(?:replay|full match|highlights?)\s+)/, "")
       .trim();
-    const stopRe = /\s+(?:full match|match replay|full game|replay|highlights?|extended|condensed|mini match|recap|nrlw?|state of origin|super league|rugby league|super rugby|gallagher|premiership|prem rugby|top ?14|urc|united rugby|champions cup|challenge cup|six nations|6 nations|nations championship|rugby championship|rugby world cup|international|autumn nations|summer tour|test match|womens?|round|rd|week|semi final|quarter final|grand final|final|game \d|\d{1,2}(?:st|nd|rd|th)?\s+[a-z]{3,9}\s+20\d{2}|20\d{2})\b.*$/;
+    const stopRe = /\s+(?:japan rugby|league one|full match|match replay|full game|replay|highlights?|extended|condensed|mini match|recap|nrlw?|state of origin|super league|rugby league|super rugby|gallagher|premiership|prem rugby|top ?14|urc|united rugby|champions cup|challenge cup|six nations|6 nations|nations championship|rugby championship|rugby world cup|international|autumn nations|summer tour|test match|womens?|round|rd|week|semi final|quarter final|grand final|final|game \d|\d{1,2}(?:st|nd|rd|th)?\s+[a-z]{3,9}\s+20\d{2}|20\d{2})\b.*$/;
     awayTeam = vs[2].replace(stopRe, "").trim();
   }
 

@@ -317,3 +317,37 @@ test("league names are shown consistently for genres", async () => {
   assert.ok(genres.includes("Nations Championship") && genres.includes("Internationals") && genres.includes("Pro D2"));
   assert.deepEqual(genresForArchive("ufc", ["UFC"]), []);
 });
+
+test("Japan Rugby League One is rugby union, and misfiled League One games move out of Rugby League", async () => {
+  const url = "https://rugby24.net/publ/more/kubota-spears-v-saitama-wild-knights-full-match-replay-japan-rugby-league-one-25-april-2026/9-1-0-4800";
+  const jp = parseRugby24Url(url);
+  assert.equal(jp.archiveKey, "rugby-union");
+  assert.equal(jp.league, "Japan Rugby League One");
+  assert.equal(jp.homeTeam, "Kubota Spears");
+  assert.equal(jp.awayTeam, "Saitama Wild Knights");
+  assert.equal(jp.dateEvent, "2026-04-25");
+
+  const { displayLeagueName } = await import("../src/sportsdb/leagues.js");
+  assert.equal(displayLeagueName({ strLeague: "Japan Rugby League One" }, "rugby-union"), "Japan Rugby League One");
+
+  const { refileRugby24Stubs } = await import("../src/rugby24/backfill.js");
+  const stubId = "r24-kubota-spears-saitama-wild-knights-2026-04-25";
+  const kv = createMockKv({
+    "archive:rugby-union": {},
+    "archive:rugby-league": {
+      [stubId]: {
+        status: "matched",
+        schemaVersion: 1,
+        event: { idEvent: stubId, strLeague: "NRL", strHomeTeam: "Kubota Spears", strAwayTeam: "Saitama Wild Knights", dateEvent: "2026-04-25" },
+        streams: [{ kind: "okru", videoId: "12345678", pageUrl: url }],
+      },
+    },
+  });
+  const store = new KvBundleStore(kv);
+  assert.equal(await refileRugby24Stubs(store), 1);
+  await store.flush();
+  const dump = kv.dump();
+  assert.ok(!dump["archive:rugby-league"][stubId]);
+  assert.equal(dump["archive:rugby-union"][stubId].event.strLeague, "Japan Rugby League One");
+  assert.equal(dump["archive:rugby-union"][stubId].streams[0].videoId, "12345678");
+});
