@@ -29,25 +29,25 @@ export function isLikelySportsDownload(name = "", matchedEvent = null) {
 }
 
 export function classifyRelease(title = "") {
-  const raw = String(title || "");
+  const raw = String(title || "").replace(/[._]+/g, " ");
   let replayType = "full";
-  if (/\b(?:condensed|game[\s._-]+in[\s._-]+40|mini[\s._-]*match|extended[\s._-]+highlights?)\b/i.test(raw)) {
+  if (/\b(?:condensed|game[\s-]+in[\s-]+40|mini[\s-]*match|extended[\s-]+highlights?)\b/i.test(raw)) {
     replayType = "condensed";
-  } else if (/\b(?:highlights?|recap|post[\s._-]*fight|weigh[\s._-]*in|press[\s._-]*conference)\b/i.test(raw)) {
+  } else if (/\b(?:highlights?|recap|post[\s-]*fight|weigh[\s-]*in|press[\s-]*conference)\b/i.test(raw)) {
     replayType = "highlights";
   }
 
   let quality = "";
-  if (/\b(?:2160p|4k|uhd)\b/i.test(raw)) quality = "4K";
-  else if (/\b1080[pi]\b/i.test(raw)) quality = "1080p";
-  else if (/\b720p\b/i.test(raw)) quality = "720p";
-  else if (/\b(?:480p|540p|576p|sd)\b/i.test(raw)) quality = "SD";
+  if (/(?:^|\s)(?:2160p|4k|uhd)(?:[a-z0-9]*\b|\b)/i.test(raw)) quality = "4K";
+  else if (/(?:^|\s)1080[pi](?:[a-z0-9]*\b|\b)/i.test(raw)) quality = "1080p";
+  else if (/(?:^|\s)720p(?:[a-z0-9]*\b|\b)/i.test(raw)) quality = "720p";
+  else if (/(?:^|\s)(?:480p|540p|576p|sd)\b/i.test(raw)) quality = "SD";
 
-  const fpsMatch = raw.match(/\b(50|60)\s*fps\b/i);
+  const fpsMatch = raw.match(/(?:^|\s|p|en)(50|60)\s*fps\b/i) || raw.match(/\b(?:1080|720)p(50|60)\b/i);
   const fps = fpsMatch ? `${fpsMatch[1]}fps` : "";
 
-  const broadcasterMatch = raw.match(/\b(Sky[\s._-]*Sports|TNT[\s._-]*Sports|Stan[\s._-]*Sport|Fox[\s._-]*League|Fox[\s._-]*Sports|ESPN\+?|Canal\+?|Premier[\s._-]*Sports|UFC[\s._-]*Fight[\s._-]*Pass|NFL[\s._-]*Network|NBA[\s._-]*TV|Kay[o0])\b/i);
-  const broadcaster = broadcasterMatch ? broadcasterMatch[1].replace(/[._]+/g, " ").trim() : "";
+  const broadcasterMatch = raw.match(/\b(Sky[\s-]*Sports|TNT[\s-]*Sports|Stan[\s-]*Sport|Fox[\s-]*League|Fox[\s-]*Sports|ESPN\+?|Canal\+?|Premier[\s-]*Sports|UFC[\s-]*Fight[\s-]*Pass|NFL[\s-]*Network|NBA[\s-]*TV|Prime[\s-]*Video|Kay[o0])\b/i);
+  const broadcaster = broadcasterMatch ? broadcasterMatch[1].replace(/\s+/g, " ").trim() : "";
 
   return { replayType, quality, fps, broadcaster };
 }
@@ -185,7 +185,9 @@ function rankWeight(item) {
 export function buildStreamsForEvent({
   event,
   sportKey = "rugby",
+  archiveKey = "",
   myDownloads = [],
+  indexedStreams = [],
   searchResults = [],
   origin = "",
   basePath = "",
@@ -226,7 +228,39 @@ export function buildStreamsForEvent({
     });
   }
 
-  // 2. Results from TorBox Search API (Torznab + Usenet Newznab on Pro + custom indexers)
+  // 2. Pre-indexed NZBFinder Usenet streams stored in KV (instant load, zero key exposure!)
+  if (archiveKey && event?.idEvent && Array.isArray(indexedStreams)) {
+    indexedStreams.forEach((entry, idx) => {
+      if (!entry?.url || !entry?.title) return;
+      const meta = {
+        replayType: entry.replayType || classifyRelease(entry.title).replayType,
+        quality: entry.quality || classifyRelease(entry.title).quality,
+        fps: entry.fps || classifyRelease(entry.title).fps,
+        broadcaster: entry.broadcaster || classifyRelease(entry.title).broadcaster,
+      };
+      candidates.push({
+        sourceTier: "indexed",
+        kind: "usenet",
+        cached: Boolean(entry.cached),
+        seeders: 0,
+        meta,
+        stream: {
+          name: `${entry.cached ? "⚡ TorBox Usenet" : "📰 TorBox Usenet"}\n${[meta.quality || "HD", meta.fps].filter(Boolean).join(" ")}`.trim(),
+          description: [
+            `${replayTypeLabel(meta.replayType)} • ${entry.sourceName || "NZBFinder"} (TorBox Pro)`,
+            entry.title,
+            [entry.sizeLabel || formatBytes(entry.size), meta.broadcaster].filter(Boolean).join(" • "),
+          ].filter(Boolean).join("\n"),
+          url: `${cleanOrigin}${cleanBase}/play/archive/${encodeURIComponent(archiveKey)}/${encodeURIComponent(event.idEvent)}/${idx}`,
+          behaviorHints: {
+            bingeGroup: `torbox-usenet-${sportKey}-${meta.replayType}`,
+          },
+        },
+      });
+    });
+  }
+
+  // 3. Live search results (if any custom indexer is reachable directly from Workers)
   for (const res of searchResults) {
     const matchScore = scoreReleaseMatch(res.title, event, sportKey);
     if (matchScore < 0.45) continue;

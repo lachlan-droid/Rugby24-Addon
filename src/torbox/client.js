@@ -111,6 +111,27 @@ export function parseCustomIndexers(rawJson = "") {
   }
 }
 
+export function attachIndexerApiKey(rawUrl = "", customIndexers = [], fallbackApiKey = "") {
+  if (!rawUrl) return "";
+  try {
+    const u = new URL(rawUrl);
+    if (u.searchParams.has("apikey")) return u.href;
+    const host = u.hostname.toLowerCase();
+    const matched = (Array.isArray(customIndexers) ? customIndexers : []).find((idx) => {
+      try {
+        return new URL(idx.url).hostname.toLowerCase() === host && idx.apiKey;
+      } catch {
+        return false;
+      }
+    });
+    const key = matched?.apiKey || String(fallbackApiKey || "").trim();
+    if (key) u.searchParams.set("apikey", key);
+    return u.href;
+  } catch {
+    return String(rawUrl || "");
+  }
+}
+
 export class TorBoxClient {
   constructor({
     apiKey,
@@ -118,12 +139,14 @@ export class TorBoxClient {
     apiBase = TORBOX_API_BASE,
     searchBase = TORBOX_SEARCH_BASE,
     customIndexers = [],
+    pollDelayMs = 1000,
   } = {}) {
     this.apiKey = String(apiKey || "").trim();
     this.fetchImpl = (...args) => fetchImpl(...args);
     this.apiBase = apiBase.replace(/\/+$/, "");
     this.searchBase = searchBase.replace(/\/+$/, "");
     this.customIndexers = Array.isArray(customIndexers) ? customIndexers : [];
+    this.pollDelayMs = Math.max(Number(pollDelayMs || 0), 0);
   }
 
   get isConfigured() {
@@ -343,6 +366,23 @@ export class TorBoxClient {
     return json.data;
   }
 
+  async waitForReadyDownload(endpoint, id, { attempts = 3 } = {}) {
+    for (let i = 0; i < attempts; i += 1) {
+      const details = await this.apiJson(endpoint, {
+        params: { id, bypass_cache: "true" },
+      });
+      const item = Array.isArray(details) ? details[0] : details;
+      const videoFile = pickBestVideoFile(item?.files);
+      if (videoFile && (item?.download_finished || item?.download_present)) {
+        return { item, videoFile };
+      }
+      if (i + 1 < attempts && this.pollDelayMs > 0) {
+        await new Promise((r) => setTimeout(r, this.pollDelayMs));
+      }
+    }
+    return { item: null, videoFile: null };
+  }
+
   async addAndResolveTorrent(magnet, userIp = "") {
     if (!this.isConfigured || !magnet) return { status: "error", message: "Missing magnet" };
     const form = new FormData();
@@ -353,12 +393,8 @@ export class TorBoxClient {
     const torrentId = created?.torrent_id;
     if (!torrentId) return { status: "error", message: "Could not add torrent to TorBox" };
 
-    const details = await this.apiJson("torrents/mylist", {
-      params: { id: torrentId, bypass_cache: "true" },
-    });
-    const item = Array.isArray(details) ? details[0] : details;
-    const videoFile = pickBestVideoFile(item?.files);
-    if (!videoFile || !item?.download_finished) {
+    const { videoFile } = await this.waitForReadyDownload("torrents/mylist", torrentId, { attempts: 2 });
+    if (!videoFile) {
       return { status: "queued", torrentId, message: "Added to TorBox queue — retry in a moment once cached." };
     }
     const cdnUrl = await this.requestDownloadUrl("torrents", torrentId, videoFile.id, userIp);
@@ -374,13 +410,9 @@ export class TorBoxClient {
     const usenetId = created?.usenetdownload_id || created?.usenet_id;
     if (!usenetId) return { status: "error", message: "Could not add Usenet download to TorBox" };
 
-    const details = await this.apiJson("usenet/mylist", {
-      params: { id: usenetId, bypass_cache: "true" },
-    });
-    const item = Array.isArray(details) ? details[0] : details;
-    const videoFile = pickBestVideoFile(item?.files);
-    if (!videoFile || !item?.download_finished) {
-      return { status: "queued", usenetId, message: "Downloading via TorBox Usenet — retry in ~30 seconds." };
+    const { videoFile } = await this.waitForReadyDownload("usenet/mylist", usenetId, { attempts: 3 });
+    if (!videoFile) {
+      return { status: "queued", usenetId, message: "Downloading via TorBox Usenet — click play again in ~20 seconds." };
     }
     const cdnUrl = await this.requestDownloadUrl("usenet", usenetId, videoFile.id, userIp);
     return cdnUrl ? { status: "ready", url: cdnUrl } : { status: "queued", usenetId };

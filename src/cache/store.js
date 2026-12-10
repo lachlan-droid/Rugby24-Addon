@@ -105,15 +105,20 @@ export class KvBundleStore {
     return this.loadBundle(ARCHIVE_META_KEY);
   }
 
-  async setArchiveEvent(archiveKey, sportKey, event, nowIso = new Date().toISOString()) {
+  async setArchiveEvent(archiveKey, sportKey, event, nowIso = new Date().toISOString(), streams = undefined) {
     if (!event?.idEvent) return null;
     const key = archiveBundleKey(archiveKey);
     const bundle = await this.loadBundle(key);
+    const prev = bundle[event.idEvent];
+    const effectiveStreams = Array.isArray(streams)
+      ? streams
+      : (Array.isArray(prev?.streams) ? prev.streams : undefined);
     const record = {
       status: "matched",
       schemaVersion: CACHE_SCHEMA_VERSION,
       checkedAt: nowIso,
       event,
+      ...(effectiveStreams?.length ? { streams: effectiveStreams } : {}),
     };
     bundle[event.idEvent] = record;
     this.recordUpsert(key, event.idEvent, record);

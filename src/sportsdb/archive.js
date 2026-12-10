@@ -99,7 +99,11 @@ export async function findArchiveEventById(store, idEvent) {
   for (const archiveKey of ARCHIVE_KEYS) {
     const bundle = await store.getArchiveBundle(archiveKey);
     if (bundle[idEvent]?.event) {
-      return { archiveKey, event: bundle[idEvent].event };
+      return {
+        archiveKey,
+        event: bundle[idEvent].event,
+        streams: Array.isArray(bundle[idEvent].streams) ? bundle[idEvent].streams : [],
+      };
     }
   }
   return null;

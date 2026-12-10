@@ -8,6 +8,7 @@ import { SportsReplayClient } from "./sports-replay/client.js";
 import { buildMatchPosterSvg, fetchBadgeDataUri } from "./poster/svg.js";
 import {
   TorBoxClient,
+  attachIndexerApiKey,
   normalizeDownloadKind,
   parseCustomIndexers,
   pickBestVideoFile,
@@ -80,7 +81,7 @@ function stripTokenPrefix(pathname, token) {
   return null;
 }
 
-function createClients(env, { fetchImpl = fetch, cacheStorage = undefined, maxSubrequests = 8, minIntervalMs = 0 } = {}) {
+function createClients(env, { fetchImpl = fetch, cacheStorage = undefined, maxSubrequests = 8, minIntervalMs = 0, pollDelayMs = 1000 } = {}) {
   const catalogTtl = Math.max(Number(env.CATALOG_CACHE_TTL_SECONDS || 300), 30);
   const replayClient = env.SPORTS_REPLAY_MANIFEST
     ? new SportsReplayClient({
@@ -101,6 +102,7 @@ function createClients(env, { fetchImpl = fetch, cacheStorage = undefined, maxSu
     apiKey: env.TORBOX_API_KEY || "",
     fetchImpl,
     customIndexers: parseCustomIndexers(env.CUSTOM_INDEXERS_JSON || ""),
+    pollDelayMs,
   });
   const store = new KvBundleStore(env.SPORTSDB_CACHE);
   return { replayClient, sportsDbClient, torboxClient, store };
@@ -114,7 +116,13 @@ async function loadAllArchiveEvents(store) {
   const all = [];
   for (const { archiveKey, bundle } of bundles) {
     for (const rec of Object.values(bundle || {})) {
-      if (rec?.event) all.push({ archiveKey, event: rec.event });
+      if (rec?.event) {
+        all.push({
+          archiveKey,
+          event: rec.event,
+          streams: Array.isArray(rec.streams) ? rec.streams : [],
+        });
+      }
     }
   }
   return all;
@@ -147,16 +155,28 @@ async function handleCatalogRequest({ type, catalogId, extras, env, origin, base
   // 1. 12-Month Archive Catalogs (`archive-rugby-union`, `archive-rugby-league`, `archive-ufc`, `archive-nba`, `archive-nfl`, `archive-cricket`)
   if (route.kind === "archive") {
     const bundle = await store.getArchiveBundle(route.archiveKey);
-    const entries = Object.values(bundle || {})
-      .filter((rec) => rec?.event)
-      .map((rec) => buildArchiveMatchMeta(rec.event, route.archiveKey, { origin, basePath }))
-      .sort((a, b) => String(b.meta.releaseInfo || "").localeCompare(String(a.meta.releaseInfo || "")));
+    const records = Object.values(bundle || {}).filter((rec) => rec?.event);
+    const hasAnyPlayable = records.some((rec) => Array.isArray(rec.streams) && rec.streams.length > 0);
+    // When playable Usenet matches are indexed for this sport, prioritize them and omit unplayable stubs
+    const visible = hasAnyPlayable
+      ? records.filter((rec) => (Array.isArray(rec.streams) && rec.streams.length > 0) || extractYoutubeId(rec.event?.strVideo))
+      : records;
+
+    const entries = visible
+      .map((rec) => ({
+        hasStreams: Array.isArray(rec.streams) && rec.streams.length > 0,
+        ...buildArchiveMatchMeta(rec.event, route.archiveKey, { origin, basePath }),
+      }))
+      .sort((a, b) => {
+        if (a.hasStreams !== b.hasStreams) return a.hasStreams ? -1 : 1;
+        return String(b.meta.releaseInfo || "").localeCompare(String(a.meta.releaseInfo || ""));
+      });
 
     const metas = filterAndPaginateMetas(entries, extras);
     return jsonResponse({ metas }, { cacheControl: `public, max-age=${catalogTtl}` });
   }
 
-  // 2. Condensed & Highlights Catalog (My TorBox condensed files + 12m matches with official YouTube highlights)
+  // 2. Condensed & Highlights Catalog (My TorBox condensed files + pre-indexed condensed Usenet replays + YouTube highlights)
   if (route.kind === "condensed") {
     const [allArchive, myDownloads] = await Promise.all([
       loadAllArchiveEvents(store),
@@ -164,19 +184,36 @@ async function handleCatalogRequest({ type, catalogId, extras, env, origin, base
     ]);
 
     const entries = [];
+    const seenIds = new Set();
+
     for (const dl of myDownloads) {
       const rel = classifyRelease(dl.name);
       if (rel.replayType !== "condensed" && rel.replayType !== "highlights") continue;
       const matchedEvent = matchDownloadToEvent(dl.name, allArchive);
-      entries.push(buildTorBoxLibraryMeta(dl, matchedEvent, { origin, basePath }));
+      const built = buildTorBoxLibraryMeta(dl, matchedEvent, { origin, basePath });
+      if (!seenIds.has(built.meta.id)) {
+        seenIds.add(built.meta.id);
+        entries.push({ hasStreams: true, ...built });
+      }
     }
 
-    for (const { archiveKey, event } of allArchive) {
-      if (!extractYoutubeId(event.strVideo)) continue;
-      entries.push(buildArchiveMatchMeta(event, archiveKey, { origin, basePath }));
+    for (const { archiveKey, event, streams } of allArchive) {
+      const hasCondensedStream = (streams || []).some(
+        (s) => s?.replayType === "condensed" || s?.replayType === "highlights",
+      );
+      const hasYt = Boolean(extractYoutubeId(event.strVideo));
+      if (!hasCondensedStream && !hasYt) continue;
+      const built = buildArchiveMatchMeta(event, archiveKey, { origin, basePath });
+      if (!seenIds.has(built.meta.id)) {
+        seenIds.add(built.meta.id);
+        entries.push({ hasStreams: hasCondensedStream, ...built });
+      }
     }
 
-    entries.sort((a, b) => String(b.meta.releaseInfo || "").localeCompare(String(a.meta.releaseInfo || "")));
+    entries.sort((a, b) => {
+      if (a.hasStreams !== b.hasStreams) return a.hasStreams ? -1 : 1;
+      return String(b.meta.releaseInfo || "").localeCompare(String(a.meta.releaseInfo || ""));
+    });
     const metas = filterAndPaginateMetas(entries, extras);
     return jsonResponse({ metas }, { cacheControl: `public, max-age=${catalogTtl}` });
   }
@@ -437,29 +474,37 @@ async function handleStreamRequest({ type, itemId, env, origin, basePath, deps }
     if (!found) {
       const event = await sportsDbClient.lookupEventById(idEvent);
       if (!event) return jsonResponse({ streams: [] });
-      found = { archiveKey: "rugby-union", event };
+      found = { archiveKey: "rugby-union", event, streams: [] };
     }
 
     const sportKey = ARCHIVE_SPORTS[found.archiveKey]?.sportKey || "rugby";
     const queries = buildSearchQueries(found.event, sportKey);
+    const indexedStreams = Array.isArray(found.streams) ? found.streams : [];
 
     let myDownloads = [];
     let searchResults = [];
     if (torboxClient.isConfigured && queries.length) {
-      const userInfo = await torboxClient.getUserInfo();
-      const includeUsenet = Boolean(userInfo?.usenetEnabled);
-      const [mine, searched] = await Promise.all([
-        torboxClient.searchMyDownloads(queries[0], { limit: 20 }),
-        torboxClient.searchReplays(queries, { includeUsenet }),
-      ]);
-      myDownloads = mine;
-      searchResults = searched;
+      if (indexedStreams.length > 0) {
+        // Pre-indexed NZBFinder streams are already in KV; only check user's personal TorBox library for instant-play
+        myDownloads = await torboxClient.searchMyDownloads(queries[0], { limit: 20 });
+      } else {
+        const userInfo = await torboxClient.getUserInfo();
+        const includeUsenet = Boolean(userInfo?.usenetEnabled);
+        const [mine, searched] = await Promise.all([
+          torboxClient.searchMyDownloads(queries[0], { limit: 20 }),
+          torboxClient.searchReplays(queries, { includeUsenet }),
+        ]);
+        myDownloads = mine;
+        searchResults = searched;
+      }
     }
 
     const streams = buildStreamsForEvent({
       event: found.event,
       sportKey,
+      archiveKey: found.archiveKey,
       myDownloads,
+      indexedStreams,
       searchResults,
       origin,
       basePath,
@@ -470,8 +515,8 @@ async function handleStreamRequest({ type, itemId, env, origin, basePath, deps }
   return jsonResponse({ streams: [] });
 }
 
-async function handlePlayRequest({ request, mode, kind, idOrToken, fileId, env, deps }) {
-  const { torboxClient } = createClients(env, deps);
+async function handlePlayRequest({ request, mode, kind, idOrToken, fileId, archiveKey, streamIndex, env, deps }) {
+  const { torboxClient, store } = createClients(env, deps);
   if (!torboxClient.isConfigured) {
     return jsonResponse({ error: "TORBOX_API_KEY secret is not configured." }, { status: 503 });
   }
@@ -492,13 +537,42 @@ async function handlePlayRequest({ request, mode, kind, idOrToken, fileId, env, 
     });
   }
 
+  if (mode === "archive") {
+    const bundle = await store.getArchiveBundle(archiveKey);
+    const rec = bundle?.[idOrToken];
+    const idx = Number(streamIndex);
+    const entry = Number.isInteger(idx) && idx >= 0 ? rec?.streams?.[idx] : null;
+    if (!entry?.url) {
+      return jsonResponse({ error: "Archived stream entry not found." }, { status: 404 });
+    }
+    const nzbUrl = attachIndexerApiKey(entry.url, torboxClient.customIndexers, env.NEWZNAB_API_KEY || "");
+    const result = await torboxClient.addAndResolveUsenet(nzbUrl, userIp);
+    if (result.status === "ready" && result.url) {
+      return new Response(null, {
+        status: 302,
+        headers: {
+          Location: result.url,
+          "Cache-Control": "no-store",
+          ...CORS_HEADERS,
+        },
+      });
+    }
+    return jsonResponse(
+      { status: result.status, message: result.message || "Downloading via TorBox Usenet — click play again in ~20 seconds." },
+      { status: result.status === "queued" ? 202 : 502 },
+    );
+  }
+
   if (mode === "resolve") {
     const payload = decodePlayToken(idOrToken);
     if (!payload?.u) {
       return jsonResponse({ error: "Invalid play token." }, { status: 400 });
     }
     const result = payload.k === "usenet"
-      ? await torboxClient.addAndResolveUsenet(payload.u, userIp)
+      ? await torboxClient.addAndResolveUsenet(
+          attachIndexerApiKey(payload.u, torboxClient.customIndexers, env.NEWZNAB_API_KEY || ""),
+          userIp,
+        )
       : await torboxClient.addAndResolveTorrent(payload.u, userIp);
 
     if (result.status === "ready" && result.url) {
@@ -630,6 +704,7 @@ async function handleHealthRequest(env, deps = {}) {
     const vals = Object.values(bundle || {});
     summary.archive12m[archiveKey] = {
       events: vals.length,
+      playable: vals.filter((r) => Array.isArray(r?.streams) && r.streams.length > 0).length,
       withThumb: vals.filter((r) => r?.event?.strThumb).length,
       withHighlights: vals.filter((r) => extractYoutubeId(r?.event?.strVideo)).length,
     };
@@ -743,6 +818,20 @@ export async function handleFetch(request, env, ctx, deps = {}) {
         kind: decodeURIComponent(playLibMatch[1]),
         idOrToken: decodeURIComponent(playLibMatch[2]),
         fileId: decodeURIComponent(playLibMatch[3]),
+        env,
+        deps,
+      });
+    }
+
+    // /play/archive/:archiveKey/:idEvent/:idx
+    const playArchiveMatch = path.match(/^\/play\/archive\/([a-z-]+)\/([^/]+)\/(\d+)$/i);
+    if (playArchiveMatch) {
+      return await handlePlayRequest({
+        request,
+        mode: "archive",
+        archiveKey: decodeURIComponent(playArchiveMatch[1]).toLowerCase(),
+        idOrToken: decodeURIComponent(playArchiveMatch[2]),
+        streamIndex: Number(playArchiveMatch[3]),
         env,
         deps,
       });

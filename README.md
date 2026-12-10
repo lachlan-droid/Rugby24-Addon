@@ -68,13 +68,29 @@ npm run deploy
 
 ---
 
-## Local Testing & Manual KV Sync
+## Local Testing, 12-Month Backfill & Rolling 365-Day Sync
 
 ```sh
 # Unit tests (zero network calls)
 npm test
 
-# Sync 12-month archive & recent cache directly into Cloudflare KV from CLI
-node scripts/sync-kv.mjs archive
-node scripts/sync-kv.mjs all
+# Backfill playable 12-month replays from NZBFinder into Cloudflare KV (league by league or all)
+# Automatically strips API keys from stored URLs and prunes matches older than 365 days.
+npm run backfill -- ufc --days=365
+npm run backfill -- rugby-league,rugby-union --days=365
+npm run backfill -- all --days=365
+
+# Fast incremental sync (adds only new matches from the last 7 days and prunes >365 days)
+npm run backfill -- all --days=7
+
+# Sync TheSportsDB schedules & recent Sports Replay cache into Cloudflare KV
+npm run sync:kv -- all
 ```
+
+### Automated Ongoing Sync (GitHub Actions)
+[`.github/workflows/sync-nzbfinder.yml`](.github/workflows/sync-nzbfinder.yml) runs every 6 hours to ingest newly aired matches from NZBFinder and prune anything older than 365 days. To enable it on GitHub, add these repository secrets under **Settings → Secrets and variables → Actions**:
+- `CLOUDFLARE_API_TOKEN`
+- `CLOUDFLARE_ACCOUNT_ID`
+- `NEWZNAB_API_KEY`
+- `SPORTSDB_API_KEY` *(optional)*
+

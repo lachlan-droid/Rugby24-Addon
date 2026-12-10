@@ -355,3 +355,141 @@ test("scheduled sync does not cache items as unmatched when SportsDB returns 429
   assert.equal(kv.puts, 0);
   assert.deepEqual(kv.dump(), {});
 });
+
+test("pre-indexed NZBFinder archive streams serve /play/archive URLs with zero key leakage and redirect via TorBox Usenet", async () => {
+  const kv = createMockKv();
+  await kv.put(
+    "archive:nfl",
+    JSON.stringify({
+      "nzb-nfl-cowboys-seahawks-2026-12-08": {
+        status: "matched",
+        schemaVersion: 1,
+        checkedAt: "2026-12-09T00:00:00.000Z",
+        event: {
+          idEvent: "nzb-nfl-cowboys-seahawks-2026-12-08",
+          strEvent: "Dallas Cowboys vs Seattle Seahawks",
+          strSport: "American Football",
+          strLeague: "NFL",
+          dateEvent: "2026-12-08",
+          strHomeTeam: "Dallas Cowboys",
+          strAwayTeam: "Seattle Seahawks",
+        },
+        streams: [
+          {
+            title: "NFL.2026.12.08.Dallas.Cowboys.vs.Seattle.Seahawks.1080p.WEB.h264-BILLIE",
+            url: "https://nzbfinder.ws/getnzb/nfl123.nzb",
+            size: 6_200_000_000,
+            sizeLabel: "5.8 GB",
+            sourceName: "NZBFinder",
+            replayType: "full",
+            quality: "1080p",
+            fps: "",
+            broadcaster: "",
+          },
+          {
+            title: "NFL_2026_W13_Cowboys_vs_Seahawks_Condensed_07_12_1080pEN30fps_ESPN_MNF",
+            url: "https://nzbfinder.ws/getnzb/nfl123c.nzb",
+            size: 1_800_000_000,
+            sizeLabel: "1.7 GB",
+            sourceName: "NZBFinder",
+            replayType: "condensed",
+            quality: "1080p",
+            fps: "",
+            broadcaster: "ESPN",
+          },
+        ],
+      },
+      "unplayable-stub": {
+        status: "matched",
+        schemaVersion: 1,
+        checkedAt: "2026-12-09T00:00:00.000Z",
+        event: {
+          idEvent: "unplayable-stub",
+          strEvent: "No Streams Game",
+          strSport: "American Football",
+          strLeague: "NFL",
+          dateEvent: "2026-12-09",
+        },
+      },
+    }),
+  );
+
+  const env = {
+    ADDON_TOKEN: "tok",
+    TORBOX_API_KEY: "secret-tb-pro",
+    CUSTOM_INDEXERS_JSON: JSON.stringify([
+      { name: "NZBFinder", url: "https://nzbfinder.ws/api", apiKey: "secret-nzb-key", kind: "newznab" },
+    ]),
+    SPORTSDB_CACHE: kv,
+  };
+
+  let createdNzbLink = "";
+  const deps = {
+    cacheStorage: null,
+    minIntervalMs: 0,
+    pollDelayMs: 0,
+    fetchImpl: async (url, init) => {
+      const href = String(url);
+      if (href.includes("downloads/search")) {
+        return new Response(JSON.stringify({ success: true, data: [] }), { status: 200 });
+      }
+      if (href.includes("downloads/mylist")) {
+        return new Response(JSON.stringify({ success: true, data: [] }), { status: 200 });
+      }
+      if (href.includes("usenet/createusenetdownload")) {
+        createdNzbLink = init.body.get("link");
+        return new Response(JSON.stringify({ success: true, data: { usenetdownload_id: 888 } }), { status: 200 });
+      }
+      if (href.includes("usenet/mylist")) {
+        return new Response(JSON.stringify({
+          success: true,
+          data: {
+            id: 888,
+            download_present: true,
+            files: [{ id: 12, short_name: "NFL.2026.12.08.Cowboys.vs.Seahawks.1080p.mkv", size: 6_200_000_000 }],
+          },
+        }), { status: 200 });
+      }
+      if (href.includes("usenet/requestdl")) {
+        return new Response(JSON.stringify({ success: true, data: "https://cdn.torbox.app/usenet/nfl123.mkv" }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ success: true, data: {} }), { status: 200 });
+    },
+  };
+
+  // 1. archive-nfl hides unplayable stub when playable matches exist
+  const catRes = await handleFetch(new Request("https://addon.workers.dev/tok/catalog/movie/archive-nfl.json"), env, {}, deps);
+  const cat = await catRes.json();
+  assert.equal(cat.metas.length, 1);
+  assert.equal(cat.metas[0].id, "sportsdb:nzb-nfl-cowboys-seahawks-2026-12-08");
+
+  // 2. archive-condensed includes matches with pre-indexed condensed Usenet streams
+  const condRes = await handleFetch(new Request("https://addon.workers.dev/tok/catalog/movie/archive-condensed.json"), env, {}, deps);
+  const cond = await condRes.json();
+  assert.equal(cond.metas.length, 1);
+  assert.equal(cond.metas[0].id, "sportsdb:nzb-nfl-cowboys-seahawks-2026-12-08");
+
+  // 3. /stream emits /play/archive/... URLs with zero secrets exposed
+  const streamRes = await handleFetch(
+    new Request("https://addon.workers.dev/tok/stream/movie/sportsdb%3Anzb-nfl-cowboys-seahawks-2026-12-08.json"),
+    env,
+    {},
+    deps,
+  );
+  const { streams } = await streamRes.json();
+  assert.equal(streams.length, 2);
+  assert.equal(streams[0].url, "https://addon.workers.dev/tok/play/archive/nfl/nzb-nfl-cowboys-seahawks-2026-12-08/0");
+  assert.doesNotMatch(JSON.stringify(streams), /secret-tb-pro|secret-nzb-key/);
+
+  // 4. /play/archive attaches NZBFinder API key server-side and redirects 302 to TorBox CDN
+  const playRes = await handleFetch(new Request(streams[0].url), env, {}, deps);
+  assert.equal(playRes.status, 302);
+  assert.equal(playRes.headers.get("Location"), "https://cdn.torbox.app/usenet/nfl123.mkv");
+  assert.equal(createdNzbLink, "https://nzbfinder.ws/getnzb/nfl123.nzb?apikey=secret-nzb-key");
+
+  // 5. /health reports playable count
+  const healthRes = await handleFetch(new Request("https://addon.workers.dev/tok/health"), env, {}, deps);
+  const health = await healthRes.json();
+  assert.equal(health.archive12m.nfl.playable, 1);
+});
+

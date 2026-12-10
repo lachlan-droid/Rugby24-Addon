@@ -1,14 +1,16 @@
 {
   "name": "sports-replay-sportsdb-addon",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
-  "description": "Cloudflare Worker companion metadata and catalog addon for Sports Replay + TheSportsDB on Nuvio TV.",
+  "description": "Cloudflare Worker 12-month Sports Replay library (TorBox Pro + NZBFinder + TheSportsDB) and companion addon for Nuvio TV.",
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
     "test": "node --test",
-    "test:live": "node scripts/dry-run.mjs"
+    "test:live": "node scripts/dry-run.mjs",
+    "sync:kv": "node scripts/sync-kv.mjs",
+    "backfill": "node scripts/backfill-nzbfinder.mjs"
   },
   "engines": {
     "node": ">=20"
