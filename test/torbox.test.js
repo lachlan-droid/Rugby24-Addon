@@ -8,7 +8,16 @@ import {
   decodePlayToken,
   encodePlayToken,
   extractYoutubeId,
+  isLikelySportsDownload,
 } from "../src/torbox/matcher.js";
+
+test("isLikelySportsDownload keeps sports replays and filters out TV shows/movies", () => {
+  assert.equal(isLikelySportsDownload("The.Sopranos.S01.1080p.BDRemux.TeamHD"), false);
+  assert.equal(isLikelySportsDownload("The Traitors UK S04E05 1080p WEB-DL"), false);
+  assert.equal(isLikelySportsDownload("UFC.325.Volkanovski.vs.Lopes.2.1080p.mkv"), true);
+  assert.equal(isLikelySportsDownload("NRL.2026.Penrith.vs.Storm.1080p.mkv"), true);
+  assert.equal(isLikelySportsDownload("NFL.2026.Bills.at.Patriots.Game.in.40.Condensed.mp4"), true);
+});
 
 test("parses Torznab & Newznab RSS XML cleanly and picks best non-sample video file", () => {
   const xml = `<?xml version="1.0" encoding="UTF-8"?>

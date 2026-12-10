@@ -19,6 +19,7 @@ import {
   decodePlayToken,
   extractYoutubeId,
   formatBytes,
+  isLikelySportsDownload,
   scoreReleaseMatch,
 } from "./torbox/matcher.js";
 import {
@@ -191,7 +192,9 @@ async function handleCatalogRequest({ type, catalogId, extras, env, origin, base
     ]);
     const entries = downloads
       .filter((dl) => dl?.id && dl?.name && pickBestVideoFile(dl.files))
-      .map((dl) => buildTorBoxLibraryMeta(dl, matchDownloadToEvent(dl.name, allArchive), { origin, basePath }))
+      .map((dl) => ({ dl, matchedEvent: matchDownloadToEvent(dl.name, allArchive) }))
+      .filter(({ dl, matchedEvent }) => isLikelySportsDownload(dl.name, matchedEvent))
+      .map(({ dl, matchedEvent }) => buildTorBoxLibraryMeta(dl, matchedEvent, { origin, basePath }))
       .sort((a, b) => String(b.meta.releaseInfo || "").localeCompare(String(a.meta.releaseInfo || "")));
 
     const metas = filterAndPaginateMetas(entries, extras);

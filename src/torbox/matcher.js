@@ -16,6 +16,18 @@ export function formatBytes(bytes = 0) {
   return `${Math.round(n / 1024)} KB`;
 }
 
+const TV_EPISODE_RE = /\bS\d{1,2}E\d{1,2}\b|\bSeason\s+\d+\b|\bComplete\s+Series\b|\bBDRemux\b|\bBluRay\b|\bDVDRip\b/i;
+const SPORTS_HINT_RE = /\b(?:rugby|nrl|super\s+league|top\s*14|premiership|prem\s+rugby|\burc\b|united\s+rugby|champions\s+cup|challenge\s+cup|six\s+nations|nations\s+championship|super\s+rugby|wallabies|all\s+blacks|springboks|\bufc\b|\bmma\b|fight\s+night|\bnba\b|\bnfl\b|ncaa|cricket|\bipl\b|big\s+bash|\bbbl\b|ashes|test\s+match|t20|odi|condensed|game\s+in\s+40|mini\s+match|full\s+match|match\s+replay|f1|formula\s*1|motogp|boxing|premier\s+league|champions\s+league|afl|nhl|mlb)\b/i;
+
+export function isLikelySportsDownload(name = "", matchedEvent = null) {
+  if (matchedEvent) return true;
+  const raw = String(name || "");
+  if (!raw) return false;
+  if (SPORTS_HINT_RE.test(raw)) return true;
+  if (TV_EPISODE_RE.test(raw)) return false;
+  return /\b(?:vs\.?|v)\b/i.test(raw) && /\b20\d{2}\b/.test(raw);
+}
+
 export function classifyRelease(title = "") {
   const raw = String(title || "");
   let replayType = "full";

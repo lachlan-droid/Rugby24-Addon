@@ -247,24 +247,25 @@ export class TorBoxClient {
     }
   }
 
-  async searchReplays(queries = [], { includeUsenet = false } = {}) {
+  async searchReplays(queries = [], { includeUsenet = false, enableTorBoxSearch = false } = {}) {
     if (!this.isConfigured || !queries.length) return [];
 
-    const endpoints = [
-      {
+    const endpoints = [];
+    if (enableTorBoxSearch) {
+      endpoints.push({
         baseUrl: `${this.searchBase}/torznab/api`,
         apiKey: this.apiKey,
         kind: "torznab",
         sourceName: "TorBox Torrents",
-      },
-    ];
-    if (includeUsenet) {
-      endpoints.push({
-        baseUrl: `${this.searchBase}/newznab/api`,
-        apiKey: this.apiKey,
-        kind: "newznab",
-        sourceName: "TorBox Usenet",
       });
+      if (includeUsenet) {
+        endpoints.push({
+          baseUrl: `${this.searchBase}/newznab/api`,
+          apiKey: this.apiKey,
+          kind: "newznab",
+          sourceName: "TorBox Usenet",
+        });
+      }
     }
     for (const custom of this.customIndexers) {
       if (custom.kind === "newznab" && !includeUsenet) continue;
@@ -275,6 +276,7 @@ export class TorBoxClient {
         sourceName: custom.name,
       });
     }
+    if (!endpoints.length) return [];
 
     const primaryQueries = queries.slice(0, 2);
     const promises = [];
