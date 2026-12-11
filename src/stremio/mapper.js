@@ -246,10 +246,10 @@ export function archiveRoundLabel(event = {}, streams = []) {
   const pageUrl = (streams || []).find((s) => s?.kind === "okru" && s.pageUrl)?.pageUrl;
   if (pageUrl) {
     const round = parseRugby24Url(pageUrl).round;
-    if (round) return round;
+    if (round) return round.replace(/^Round (\d+)$/, "R$1");
   }
   const n = Number(event.intRound);
-  return Number.isInteger(n) && n >= 1 && n <= 60 ? `Round ${n}` : "";
+  return Number.isInteger(n) && n >= 1 && n <= 60 ? `R${n}` : "";
 }
 
 /** "Super Rugby Round 12: Chiefs vs Crusaders" (rugby rows); teams from the Rugby24 page when available. */

@@ -266,6 +266,32 @@ export async function refileRugby24Stubs(store, nowIso = new Date().toISOString(
 }
 
 /**
+ * Rugby is Rugby24-only: strips every non-OK.ru (Usenet / TorBox) stream from rugby games and deletes
+ * stand-ins left with nothing playable. Real TheSportsDB events are kept (hidden) as artwork sources.
+ */
+export async function purgeUsenetFromRugby(store, nowIso = new Date().toISOString()) {
+  const result = { streamsRemoved: 0, gamesRemoved: 0 };
+  for (const key of RUGBY24_ARCHIVE_KEYS) {
+    const bundle = await store.getArchiveBundle(key);
+    for (const [id, rec] of Object.entries(bundle)) {
+      if (!rec?.event) continue;
+      const streams = rec.streams || [];
+      const okru = streams.filter((s) => s?.kind === "okru");
+      if (okru.length === streams.length) continue;
+      result.streamsRemoved += streams.length - okru.length;
+      if (!okru.length && isStubId(id)) {
+        delete bundle[id];
+        store.recordDelete(archiveBundleKey(key), id);
+        result.gamesRemoved += 1;
+      } else {
+        await store.setArchiveEvent(key, "rugby", rec.event, nowIso, okru);
+      }
+    }
+  }
+  return result;
+}
+
+/**
  * Re-checks every Rugby24 stream attached to a real TheSportsDB event against its own page: when the
  * teams (or men/women) do not agree, the stream is moved back to a stand-in entry so it can be matched
  * again properly. Streams from junk pages (AFL, documentaries) are dropped.
@@ -647,6 +673,9 @@ export async function backfillFromRugby24({
 
   // Undo links to the wrong TheSportsDB fixture (one team only, or men's vs women's), then
   // move stand-in entries filed under the wrong row / genre (and drop AFL and other junk).
+  const purge = await purgeUsenetFromRugby(store, nowIso);
+  stats.usenetStreamsRemoved = purge.streamsRemoved;
+  stats.usenetGamesRemoved = purge.gamesRemoved;
   const repair = await repairMismatchedLinks(store, nowIso, log);
   stats.unlinked = repair.unlinked;
   stats.junkRemoved += repair.junkRemoved;

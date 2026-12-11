@@ -574,19 +574,20 @@ test("Rugby24 OK.ru streams emit 1 instant /play/okru link and proxy 206 Range r
 
   // Genre filter uses the friendly league name
   const genreRes = await handleFetch(new Request("https://addon.workers.dev/tok/catalog/movie/archive-rugby-union/genre=Super%20Rugby.json"), env, {}, deps);
-  assert.equal((await genreRes.json()).metas.length, 2);
+  assert.equal((await genreRes.json()).metas.length, 1);
 
-  // Catalog: strict newest-first by date
+  // Catalog: rugby lists only games with a Rugby24 stream (the Usenet-only Blues v Brumbies is hidden)
   const catRes = await handleFetch(new Request("https://addon.workers.dev/tok/catalog/movie/archive-rugby-union.json"), env, {}, deps);
   const cat = await catRes.json();
-  assert.deepEqual(cat.metas.map((m) => m.id), ["sportsdb:2400002", "sportsdb:2400001"]);
-  assert.equal(cat.metas[1].poster, "https://r2.thesportsdb.com/images/media/event/thumb/chiefs.jpg");
+  assert.deepEqual(cat.metas.map((m) => m.id), ["sportsdb:2400001"]);
+  assert.equal(cat.metas[0].poster, "https://r2.thesportsdb.com/images/media/event/thumb/chiefs.jpg");
 
   const streamRes = await handleFetch(new Request("https://addon.workers.dev/tok/stream/movie/sportsdb%3A2400001.json"), env, {}, deps);
   const { streams } = await streamRes.json();
   const playable = streams.filter((s) => s.url);
   assert.equal(playable.length, 1);
-  assert.equal(playable[0].url, "https://addon.workers.dev/tok/play/okru/14613193362132");
+  assert.equal(playable[0].url, "https://addon.workers.dev/tok/play/okru/14613193362132/Super%20Rugby%20-%20Chiefs%20vs%20Crusaders.mp4");
+  assert.equal(playable[0].behaviorHints.filename, "Super Rugby - Chiefs vs Crusaders.mp4");
   assert.match(playable[0].name, /Instant HD/);
 
   // First CDN call gets 403 (stale signature) -> re-resolve once -> 206 with full 1080p
@@ -600,6 +601,7 @@ test("Rugby24 OK.ru streams emit 1 instant /play/okru link and proxy 206 Range r
   assert.equal(playRes.headers.get("Content-Type"), "video/mp4");
   assert.equal(playRes.headers.get("Content-Range"), "bytes 0-1023/1500000000");
   assert.equal(playRes.headers.get("Accept-Ranges"), "bytes");
+  assert.equal(playRes.headers.get("Content-Disposition"), 'inline; filename="Super Rugby - Chiefs vs Crusaders.mp4"');
   assert.equal(playRes.headers.get("Access-Control-Allow-Origin"), "*");
   assert.equal((await playRes.arrayBuffer()).byteLength, 1024);
   assert.equal(embedFetches, 2);
@@ -661,7 +663,7 @@ test("guest links only expose rugby rows with instant OK.ru streams, never TorBo
 
   const { streams } = await (await get("/mate1/stream/movie/sportsdb%3A2400001.json")).json();
   assert.equal(streams.length, 1);
-  assert.equal(streams[0].url, "https://addon.workers.dev/mate1/play/okru/14613193362132");
+  assert.equal(streams[0].url, "https://addon.workers.dev/mate1/play/okru/14613193362132/Super%20Rugby%20-%20Chiefs%20vs%20Crusaders.mp4");
 
   for (const p of ["/mate1/health", "/mate1/sync", "/mate1/catalog/movie/archive-ufc.json", "/mate1/play/archive/rugby-union/2400002/0", "/mate1/stream/movie/torbox%3Ausenet%3A1.json"]) {
     assert.equal((await get(p)).status, 404, p);

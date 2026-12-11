@@ -25,6 +25,7 @@ import {
 } from "./torbox/matcher.js";
 import {
   ADDON_VERSION,
+  archiveMatchTitle,
   buildArchiveMatchMeta,
   buildManifest,
   buildMatchMeta,
@@ -160,8 +161,8 @@ async function handleCatalogRequest({ type, catalogId, extras, env, origin, base
     const bundle = await store.getArchiveBundle(route.archiveKey);
     const records = Object.values(bundle || {})
       .filter((rec) => rec?.event)
-      // Guests only see games they can play instantly
-      .filter((rec) => !guest || (rec.streams || []).some((s) => s?.kind === "okru"));
+      // Rugby rows (and guests) only list games with an instant Rugby24 / OK.ru stream
+      .filter((rec) => !(guest || RUGBY24_ONLY_KEYS.has(route.archiveKey)) || (rec.streams || []).some((s) => s?.kind === "okru"));
     const hasAnyPlayable = records.some((rec) => Array.isArray(rec.streams) && rec.streams.length > 0);
     // When playable Usenet matches are indexed for this sport, prioritize them and omit unplayable stubs
     const visible = hasAnyPlayable
@@ -379,6 +380,9 @@ async function handleMetaRequest({ type, itemId, env, ctx, origin, basePath, dep
   return jsonResponse({ meta: null }, { status: 404 });
 }
 
+// Rugby comes only from Rugby24 (instant OK.ru); Usenet / TorBox stay for UFC.
+const RUGBY24_ONLY_KEYS = new Set(["rugby-union", "rugby-league"]);
+
 async function handleStreamRequest({ type, itemId, env, origin, basePath, deps, guest = false }) {
   if (type !== "movie") return jsonResponse({ streams: [] });
   const { sportsDbClient, torboxClient, store } = createClients(env, { ...deps, maxSubrequests: 4 });
@@ -427,15 +431,16 @@ async function handleStreamRequest({ type, itemId, env, origin, basePath, deps, 
     const sportKey = ARCHIVE_SPORTS[found.archiveKey]?.sportKey || "rugby";
     const queries = buildSearchQueries(found.event, sportKey);
     const allIndexed = Array.isArray(found.streams) ? found.streams : [];
-    // Guests only ever get instant OK.ru streams (no TorBox / Usenet on the owner's account)
-    const indexedStreams = guest ? allIndexed.filter((s) => s?.kind === "okru") : allIndexed;
+    // Rugby (and guests) only ever get instant Rugby24 / OK.ru streams: no TorBox / Usenet
+    const rugby24Only = guest || RUGBY24_ONLY_KEYS.has(found.archiveKey);
+    const indexedStreams = rugby24Only ? allIndexed.filter((s) => s?.kind === "okru") : allIndexed;
 
     const hasInstantOkRu = indexedStreams.some((s) => s?.kind === "okru" && s.videoId);
 
     let myDownloads = [];
     let searchResults = [];
     // Rugby24 / OK.ru instant streams win outright: skip TorBox round-trips entirely for a fast response
-    if (!guest && !hasInstantOkRu && torboxClient.isConfigured && queries.length) {
+    if (!rugby24Only && !hasInstantOkRu && torboxClient.isConfigured && queries.length) {
       if (indexedStreams.length > 0) {
         // Pre-indexed NZBFinder streams are already in KV; only check user's personal TorBox library for instant-play
         myDownloads = await torboxClient.searchMyDownloads(queries[0], { limit: 20 });
@@ -461,6 +466,7 @@ async function handleStreamRequest({ type, itemId, env, origin, basePath, deps, 
       origin,
       basePath,
       maxStreams: 1,
+      displayTitle: archiveMatchTitle(found.event, found.archiveKey, allIndexed),
     });
     return jsonResponse({ streams }, { cacheControl: "public, max-age=180" });
   }
@@ -627,7 +633,7 @@ async function fetchOkRuUpstream(videoUrl, { method, range, fetchImpl }) {
  * okcdn binds signed URLs to the resolving IP + User-Agent, so the Worker both resolves and fetches,
  * forwarding the player's Range header and piping the 206 body straight through (no buffering).
  */
-async function handleOkRuPlayRequest({ request, videoId, deps }) {
+async function handleOkRuPlayRequest({ request, videoId, fileName = "", deps }) {
   const fetchImpl = deps.fetchImpl || fetch;
   const cacheStorage = deps.cacheStorage === undefined
     ? (typeof caches !== "undefined" ? caches.default : null)
@@ -673,6 +679,15 @@ async function handleOkRuPlayRequest({ request, videoId, deps }) {
     const v = upstream.headers.get(h);
     if (v) headers.set(h, v);
   }
+  // Players that read the response's file name show the game title instead of the video number
+  let name = "";
+  try {
+    name = decodeURIComponent(fileName);
+  } catch {
+    name = "";
+  }
+  name = name.replace(/[^A-Za-z0-9 .,'()&+-]/g, "").trim();
+  if (name) headers.set("Content-Disposition", `inline; filename="${name}"`);
   if (method === "HEAD" && upstream.body) {
     // HEAD fell back to a 1-byte GET; drop the body
     upstream.body.cancel?.().catch?.(() => {});
@@ -835,7 +850,7 @@ function isGuestAllowedPath(path) {
   const catalog = path.match(/^\/catalog\/movie\/([^/]+?)(?:\/[^/]+)?\.json$/);
   if (catalog) return GUEST_CATALOG_IDS.includes(decodeURIComponent(catalog[1]));
   if (/^\/(?:meta|stream)\/movie\/sportsdb(?::|%3A)/i.test(path)) return true;
-  if (/^\/play\/okru\/\d{6,}$/.test(path)) return true;
+  if (/^\/play\/okru\/\d{6,}(?:\/[^/]+)?$/.test(path)) return true;
   if (/^\/poster\/archive\/rugby-(?:union|league)\//.test(path)) return true;
   return false;
 }
@@ -944,9 +959,9 @@ export async function handleFetch(request, env, ctx, deps = {}) {
     }
 
     // /play/okru/:videoId (Rugby24 -> OK.ru 206 Range proxy)
-    const playOkRuMatch = path.match(/^\/play\/okru\/(\d{6,})$/);
+    const playOkRuMatch = path.match(/^\/play\/okru\/(\d{6,})(?:\/([^/]+))?$/);
     if (playOkRuMatch) {
-      return await handleOkRuPlayRequest({ request, videoId: playOkRuMatch[1], deps });
+      return await handleOkRuPlayRequest({ request, videoId: playOkRuMatch[1], fileName: playOkRuMatch[2] || "", deps });
     }
 
     // /play/library/:kind/:id/:fileId

@@ -57,10 +57,13 @@ if (!nzbApiKey) {
 }
 
 const targetArg = (process.argv[2] && !process.argv[2].startsWith("--") ? process.argv[2] : "all").toLowerCase();
-const allSports = Object.keys(BACKFILL_QUERIES);
-const sports = targetArg === "all"
-  ? allSports
-  : targetArg.split(",").map((s) => s.trim()).filter((s) => allSports.includes(s));
+// Rugby comes only from Rugby24 (instant OK.ru streams); Usenet is never used for it.
+const RUGBY24_ONLY = new Set(["rugby-union", "rugby-league"]);
+const allSports = Object.keys(BACKFILL_QUERIES).filter((s) => !RUGBY24_ONLY.has(s));
+const requested = targetArg === "all" ? allSports : targetArg.split(",").map((s) => s.trim());
+for (const s of requested) if (RUGBY24_ONLY.has(s)) console.log(`Skipping ${s}: rugby comes from Rugby24 only.`);
+const sports = requested.filter((s) => allSports.includes(s));
+if (!sports.length && requested.every((s) => RUGBY24_ONLY.has(s))) process.exit(0);
 
 if (!sports.length) {
   console.error(`Unknown sport target "${targetArg}". Valid targets: all, ${allSports.join(", ")}`);
