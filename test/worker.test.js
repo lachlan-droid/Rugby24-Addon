@@ -586,7 +586,8 @@ test("Rugby24 OK.ru streams emit 1 instant /play/okru link and proxy 206 Range r
   const { streams } = await streamRes.json();
   const playable = streams.filter((s) => s.url);
   assert.equal(playable.length, 1);
-  assert.equal(playable[0].url, "https://addon.workers.dev/tok/play/okru/14613193362132");
+  assert.equal(playable[0].url, "https://addon.workers.dev/tok/play/okru/14613193362132/Super%20Rugby%20-%20Chiefs%20vs%20Crusaders.mp4");
+  assert.equal(playable[0].behaviorHints.filename, "Super Rugby - Chiefs vs Crusaders.mp4");
   assert.match(playable[0].name, /Instant HD/);
 
   // First CDN call gets 403 (stale signature) -> re-resolve once -> 206 with full 1080p
@@ -600,6 +601,7 @@ test("Rugby24 OK.ru streams emit 1 instant /play/okru link and proxy 206 Range r
   assert.equal(playRes.headers.get("Content-Type"), "video/mp4");
   assert.equal(playRes.headers.get("Content-Range"), "bytes 0-1023/1500000000");
   assert.equal(playRes.headers.get("Accept-Ranges"), "bytes");
+  assert.equal(playRes.headers.get("Content-Disposition"), 'inline; filename="Super Rugby - Chiefs vs Crusaders.mp4"');
   assert.equal(playRes.headers.get("Access-Control-Allow-Origin"), "*");
   assert.equal((await playRes.arrayBuffer()).byteLength, 1024);
   assert.equal(embedFetches, 2);
@@ -661,7 +663,7 @@ test("guest links only expose rugby rows with instant OK.ru streams, never TorBo
 
   const { streams } = await (await get("/mate1/stream/movie/sportsdb%3A2400001.json")).json();
   assert.equal(streams.length, 1);
-  assert.equal(streams[0].url, "https://addon.workers.dev/mate1/play/okru/14613193362132");
+  assert.equal(streams[0].url, "https://addon.workers.dev/mate1/play/okru/14613193362132/Super%20Rugby%20-%20Chiefs%20vs%20Crusaders.mp4");
 
   for (const p of ["/mate1/health", "/mate1/sync", "/mate1/catalog/movie/archive-ufc.json", "/mate1/play/archive/rugby-union/2400002/0", "/mate1/stream/movie/torbox%3Ausenet%3A1.json"]) {
     assert.equal((await get(p)).status, 404, p);

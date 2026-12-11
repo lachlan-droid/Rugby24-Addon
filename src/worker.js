@@ -25,6 +25,7 @@ import {
 } from "./torbox/matcher.js";
 import {
   ADDON_VERSION,
+  archiveMatchTitle,
   buildArchiveMatchMeta,
   buildManifest,
   buildMatchMeta,
@@ -465,6 +466,7 @@ async function handleStreamRequest({ type, itemId, env, origin, basePath, deps, 
       origin,
       basePath,
       maxStreams: 1,
+      displayTitle: archiveMatchTitle(found.event, found.archiveKey, allIndexed),
     });
     return jsonResponse({ streams }, { cacheControl: "public, max-age=180" });
   }
@@ -631,7 +633,7 @@ async function fetchOkRuUpstream(videoUrl, { method, range, fetchImpl }) {
  * okcdn binds signed URLs to the resolving IP + User-Agent, so the Worker both resolves and fetches,
  * forwarding the player's Range header and piping the 206 body straight through (no buffering).
  */
-async function handleOkRuPlayRequest({ request, videoId, deps }) {
+async function handleOkRuPlayRequest({ request, videoId, fileName = "", deps }) {
   const fetchImpl = deps.fetchImpl || fetch;
   const cacheStorage = deps.cacheStorage === undefined
     ? (typeof caches !== "undefined" ? caches.default : null)
@@ -677,6 +679,15 @@ async function handleOkRuPlayRequest({ request, videoId, deps }) {
     const v = upstream.headers.get(h);
     if (v) headers.set(h, v);
   }
+  // Players that read the response's file name show the game title instead of the video number
+  let name = "";
+  try {
+    name = decodeURIComponent(fileName);
+  } catch {
+    name = "";
+  }
+  name = name.replace(/[^A-Za-z0-9 .,'()&+-]/g, "").trim();
+  if (name) headers.set("Content-Disposition", `inline; filename="${name}"`);
   if (method === "HEAD" && upstream.body) {
     // HEAD fell back to a 1-byte GET; drop the body
     upstream.body.cancel?.().catch?.(() => {});
@@ -839,7 +850,7 @@ function isGuestAllowedPath(path) {
   const catalog = path.match(/^\/catalog\/movie\/([^/]+?)(?:\/[^/]+)?\.json$/);
   if (catalog) return GUEST_CATALOG_IDS.includes(decodeURIComponent(catalog[1]));
   if (/^\/(?:meta|stream)\/movie\/sportsdb(?::|%3A)/i.test(path)) return true;
-  if (/^\/play\/okru\/\d{6,}$/.test(path)) return true;
+  if (/^\/play\/okru\/\d{6,}(?:\/[^/]+)?$/.test(path)) return true;
   if (/^\/poster\/archive\/rugby-(?:union|league)\//.test(path)) return true;
   return false;
 }
@@ -948,9 +959,9 @@ export async function handleFetch(request, env, ctx, deps = {}) {
     }
 
     // /play/okru/:videoId (Rugby24 -> OK.ru 206 Range proxy)
-    const playOkRuMatch = path.match(/^\/play\/okru\/(\d{6,})$/);
+    const playOkRuMatch = path.match(/^\/play\/okru\/(\d{6,})(?:\/([^/]+))?$/);
     if (playOkRuMatch) {
-      return await handleOkRuPlayRequest({ request, videoId: playOkRuMatch[1], deps });
+      return await handleOkRuPlayRequest({ request, videoId: playOkRuMatch[1], fileName: playOkRuMatch[2] || "", deps });
     }
 
     // /play/library/:kind/:id/:fileId

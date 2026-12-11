@@ -187,6 +187,19 @@ function rankWeight(item) {
   return score;
 }
 
+/** "Super Rugby R12: Chiefs vs Crusaders" -> "Super Rugby R12 - Chiefs vs Crusaders.mp4" (safe for URLs / headers). */
+export function okRuFileName(title = "") {
+  const clean = String(title || "")
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/:\s*/g, " - ")
+    .replace(/[^A-Za-z0-9 .,'()&+-]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 120);
+  return clean ? `${clean}.mp4` : "";
+}
+
 export function buildStreamsForEvent({
   event,
   sportKey = "rugby",
@@ -197,8 +210,10 @@ export function buildStreamsForEvent({
   origin = "",
   basePath = "",
   maxStreams = 15,
+  displayTitle = "",
 } = {}) {
   const cleanOrigin = String(origin || "").replace(/\/+$/, "");
+  const fileName = okRuFileName(displayTitle);
   const cleanBase = String(basePath || "").replace(/\/+$/, "");
   const candidates = [];
 
@@ -257,9 +272,14 @@ export function buildStreamsForEvent({
               `${replayTypeLabel(meta.replayType)} • ${entry.sourceName || "Rugby24 (OK.ru)"}`,
               entry.title || event.strEvent || "",
             ].filter(Boolean).join("\n"),
-            url: `${cleanOrigin}${cleanBase}/play/okru/${encodeURIComponent(String(entry.videoId))}`,
+            // The player shows the link's last part as the file name: end it with the game title
+            url: `${cleanOrigin}${cleanBase}/play/okru/${encodeURIComponent(String(entry.videoId))}${
+              fileName ? `/${encodeURIComponent(fileName)}` : ""
+            }`,
+            ...(displayTitle ? { title: displayTitle } : {}),
             behaviorHints: {
               bingeGroup: `okru-${sportKey}`,
+              ...(fileName ? { filename: fileName } : {}),
             },
           },
         });
