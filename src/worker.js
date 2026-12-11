@@ -171,7 +171,7 @@ async function handleCatalogRequest({ type, catalogId, extras, env, origin, base
     const entries = visible
       .map((rec) => ({
         hasStreams: Array.isArray(rec.streams) && rec.streams.length > 0,
-        ...buildArchiveMatchMeta(rec.event, route.archiveKey, { origin, basePath }),
+        ...buildArchiveMatchMeta(rec.event, route.archiveKey, { origin, basePath, streams: rec.streams }),
       }))
       .sort((a, b) => {
         // Strict newest-first by resolved match date; playable entries win ties only
@@ -300,7 +300,7 @@ async function handleMetaRequest({ type, itemId, env, ctx, origin, basePath, dep
                 : "rugby-union";
       found = { archiveKey, event };
     }
-    const { meta } = buildArchiveMatchMeta(found.event, found.archiveKey, { origin, basePath });
+    const { meta } = buildArchiveMatchMeta(found.event, found.archiveKey, { origin, basePath, streams: found.streams || [] });
     return jsonResponse({ meta }, { cacheControl: `public, max-age=${metaTtl}` });
   }
 

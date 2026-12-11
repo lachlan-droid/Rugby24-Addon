@@ -212,7 +212,7 @@ export function parseRugby24Url(url = "", { lastmod = "" } = {}) {
   if (competition?.name === "Currie Cup" || byTeams?.name === "Currie Cup" || saDerbyOffSeason) isJunk = true;
   const competitionName = competition?.name || byTeams?.name || "Rugby Union";
   const league = competition?.league || (byTeams && !isWomenMatch ? byTeams.league : "") || "Rugby Union";
-  const roundMatch = words.match(/\b(round \d+|semi final|quarter final|grand final|preliminary final|qualifying final|elimination final|final|game \d)\b/);
+  const roundMatch = words.match(/\b(round \d+|rd \d+|week \d+|semi finals?|quarter finals?|grand final|preliminary final|qualifying final|elimination final|bronze final|3rd place|final|game \d)\b/);
 
   return {
     url,
@@ -222,7 +222,7 @@ export function parseRugby24Url(url = "", { lastmod = "" } = {}) {
     title: home && away ? `${home} vs ${away}` : titleCase(words),
     competition: competitionName,
     league,
-    round: roundMatch ? titleCase(roundMatch[1]) : "",
+    round: roundMatch ? titleCase(roundMatch[1].replace(/^(?:rd|week) /, "round ")) : "",
     archiveKey,
     dateEvent,
     isJunk,
