@@ -635,3 +635,31 @@ test("missing rounds are filled from TheSportsDB rounds: linked games get the nu
   // Nothing to look up without a budget
   assert.equal((await fillMissingRounds({ store, sportsDbClient, maxLookups: 0 })).lookups, 0);
 });
+
+test("the Worker's own Rugby24 sync fills in a missing round from TheSportsDB", async () => {
+  const { runRugby24WorkerSync } = await import("../src/worker.js");
+  const yesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+  const kv = createMockKv({
+    "archive:rugby-league": {
+      "2600009": {
+        status: "matched",
+        schemaVersion: 1,
+        event: { idEvent: "2600009", strEvent: "Penrith Panthers vs Newcastle Knights", strHomeTeam: "Penrith Panthers", strAwayTeam: "Newcastle Knights", strLeague: "Australian National Rugby League", idLeague: "4416", intRound: "", dateEvent: yesterday },
+        streams: [{ kind: "okru", videoId: "9", pageUrl: "https://rugby24.net/penrith-panthers-v-newcastle-knights-full-match-replay" }],
+      },
+    },
+    "archive:rugby-union": {},
+  });
+  const fetchImpl = async (url) => {
+    const u = new URL(url);
+    if (u.pathname.endsWith("/eventsround.php") && u.searchParams.get("r") === "1") {
+      return new Response(JSON.stringify({ events: [{ idEvent: "2600009", strEvent: "Penrith Panthers vs Newcastle Knights", strHomeTeam: "Penrith Panthers", strAwayTeam: "Newcastle Knights", strLeague: "Australian National Rugby League", intRound: "1", dateEvent: yesterday }] }));
+    }
+    if (u.hostname.includes("rugby24")) return new Response("<urlset></urlset>");
+    return new Response(JSON.stringify({ events: null }));
+  };
+  const stats = await runRugby24WorkerSync({ SPORTSDB_CACHE: kv }, { fetchImpl, minIntervalMs: 0 });
+  assert.equal(stats.ok, true, stats.error);
+  assert.equal(stats.roundsFilled, 1);
+  assert.equal(kv.dump()["archive:rugby-league"]["2600009"].event.intRound, "1");
+});

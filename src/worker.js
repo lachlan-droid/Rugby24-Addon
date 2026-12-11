@@ -1066,7 +1066,8 @@ export async function runRugby24WorkerSync(env, deps = {}, { days = 3, refreshDa
     apiKey: env.SPORTSDB_API_KEY || "123",
     apiBase: env.SPORTSDB_API_BASE,
     fetchImpl,
-    maxSubrequests: days > 3 ? 16 : 10,
+    // + room for the round lookups (games whose title has no round yet)
+    maxSubrequests: days > 3 ? 16 + 8 : 10 + 4,
     minIntervalMs: deps.minIntervalMs ?? (env.SPORTSDB_API_KEY && env.SPORTSDB_API_KEY !== "123" ? 650 : 2200),
     enableWebsiteFallback: false,
   });
@@ -1079,6 +1080,8 @@ export async function runRugby24WorkerSync(env, deps = {}, { days = 3, refreshDa
       refreshDays,
       maxPages: days > 3 ? 10 : 6,
       maxSportsDbLookups: days > 3 ? 6 : 3,
+      maxRoundLookups: days > 3 ? 8 : 4,
+      roundDays: refreshDays,
       flushEvery: 0,
       poolLeagueResults: false,
       maxLastmodAgeDays: days + 21,
