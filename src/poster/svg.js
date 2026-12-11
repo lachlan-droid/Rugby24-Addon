@@ -96,7 +96,7 @@ export function buildMatchPosterSvg({
   const accent = SPORTS_CONFIG[sportKey]?.accentColor || "#10b981";
   const sportLabel = SPORTS_CONFIG[sportKey]?.sportLabel || "Sports";
   const pillText = escapeXml(truncateText(competition || sportLabel, 44).toUpperCase());
-  const footerParts = [date, round ? `Round ${round}` : "", truncateText(venue, 32)].filter(Boolean);
+  const footerParts = [date, round ? (/^\d+$/.test(String(round)) ? `Round ${round}` : String(round)) : "", truncateText(venue, 32)].filter(Boolean);
   const footerText = escapeXml(footerParts.join("  •  ") || sportLabel);
 
   const isSingleHeadline = !homeTeam || !awayTeam;

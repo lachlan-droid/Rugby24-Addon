@@ -248,8 +248,31 @@ export function archiveRoundLabel(event = {}, streams = []) {
     const round = parseRugby24Url(pageUrl).round;
     if (round) return round.replace(/^Round (\d+)$/, "R$1");
   }
-  const n = Number(event.intRound);
-  return Number.isInteger(n) && n >= 1 && n <= 60 ? `R${n}` : "";
+  return sportsDbRoundLabel(event.intRound, event.strLeague);
+}
+
+// TheSportsDB stores knockout weeks as codes: NRL 2026 finals are 125 (week 1), 150 (semis), 180 (prelims), 200 (GF).
+const FINALS_CODE_LABELS = {
+  125: "Quarter Final",
+  150: "Semi Final",
+  160: "Playoff",
+  170: "Playoff Semi Final",
+  180: "Playoff Final",
+  200: "Final",
+};
+const LEAGUE_FINALS_LABELS = [
+  // NRL / NRLW: week 1 mixes qualifying and elimination finals, 180 is the preliminary final
+  [/\bnrlw?\b|national rugby league/i, { 125: "Finals Week 1", 150: "Semi Final", 160: "Finals Week 1", 170: "Semi Final", 180: "Preliminary Final", 200: "Grand Final" }],
+  [/super league/i, { 125: "Eliminator", 150: "Semi Final", 200: "Grand Final" }],
+];
+
+/** "R12" for regular rounds, a finals name for TheSportsDB's knockout codes, "" when unknown. */
+export function sportsDbRoundLabel(intRound, league = "") {
+  const n = Number(String(intRound ?? "").trim());
+  if (!Number.isInteger(n) || n < 1) return "";
+  if (n <= 60) return `R${n}`;
+  const special = LEAGUE_FINALS_LABELS.find(([re]) => re.test(String(league || "")))?.[1] || {};
+  return special[n] || FINALS_CODE_LABELS[n] || "";
 }
 
 /** "Super Rugby Round 12: Chiefs vs Crusaders" (rugby rows); teams from the Rugby24 page when available. */

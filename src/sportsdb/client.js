@@ -278,6 +278,15 @@ export class SportsDbClient {
     return events.map((ev) => sanitizeEventRecord(ev)).filter(Boolean);
   }
 
+  /** One round of a league season (`eventsround.php`), sanitized; null when the request failed. */
+  async fetchEventsByRound(idLeague, round, season) {
+    if (!idLeague || !round || !season) return null;
+    const data = await this.fetchJson("eventsround.php", { id: idLeague, r: round, s: season });
+    if (!data) return null;
+    const events = Array.isArray(data?.events) ? data.events : [];
+    return events.map((ev) => sanitizeEventRecord(ev)).filter((ev) => ev?.idEvent);
+  }
+
   /** Most recent results for a league (`eventspastleague.php`), sanitized. */
   async fetchPastLeagueEvents(idLeague) {
     if (!idLeague) return [];

@@ -4,7 +4,8 @@
 //   node scripts/backfill-rugby24.mjs --days=7              # fast incremental (6h GitHub Action)
 //   node scripts/backfill-rugby24.mjs --days=30 --enrich=200 --slow   # one-off: SportsDB posters for the last 30 days
 //   node scripts/backfill-rugby24.mjs --days=7 --per-league=30 --enrich=400 --slow   # last 30 games of every genre
-//   options: --refresh-days=N (default min(days,30)), --max-pages=N, --include-highlights
+//   node scripts/backfill-rugby24.mjs --days=3 --round-days=365 --rounds=400 --slow   # one-off: add missing rounds to every game
+//   options: --rounds=N (TheSportsDB round lookups per run, default 12), --round-days=N (default refresh-days), --refresh-days=N (default min(days,30)), --max-pages=N, --include-highlights
 //
 // Requires CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID (KV namespace id is read from wrangler.toml
 // unless CLOUDFLARE_KV_NAMESPACE_ID is set). Optional SPORTSDB_API_KEY for uncached SportsDB lookups.
@@ -91,6 +92,7 @@ const maxPages = Math.max(Number(getArgValue("--max-pages", "0")) || 0, 0) || In
 const delayMs = Math.max(Number(getArgValue("--delay-ms", "400")) || 0, 0);
 const fullOnly = !process.argv.includes("--include-highlights");
 const perLeagueRecent = Math.max(Number(getArgValue("--per-league", "0")) || 0, 0);
+const maxRoundLookups = Math.max(Number(getArgValue("--rounds", "12")) || 0, 0);
 const refreshDays = Math.min(Math.max(Number(getArgValue("--refresh-days", String(Math.min(days, 30)))) || 0, 0), 365);
 
 const kvBase = `https://api.cloudflare.com/client/v4/accounts/${accountId}/storage/kv/namespaces/${namespaceId}/values`;
@@ -117,7 +119,7 @@ const slow = process.argv.includes("--slow");
 const premiumKey = Boolean(process.env.SPORTSDB_API_KEY && process.env.SPORTSDB_API_KEY !== "123");
 const sportsDbClient = new SportsDbClient({
   apiKey: process.env.SPORTSDB_API_KEY || "123",
-  maxSubrequests: maxSportsDbLookups * 6 + 60,
+  maxSubrequests: maxSportsDbLookups * 6 + maxRoundLookups + 60,
   minIntervalMs: slow ? 4000 : premiumKey ? 650 : 2300,
   waitOn429Ms: slow ? 60000 : 0,
 });
@@ -138,6 +140,8 @@ const stats = await backfillFromRugby24({
   maxSportsDbLookups,
   refreshDays,
   perLeagueRecent,
+  maxRoundLookups,
+  roundDays: Math.min(Math.max(Number(getArgValue("--round-days", String(refreshDays))) || 0, 0), 365),
   log: (line) => console.log(line),
 });
 
