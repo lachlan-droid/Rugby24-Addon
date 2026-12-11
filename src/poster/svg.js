@@ -36,11 +36,11 @@ function truncateText(value = "", maxLen = 28) {
   return `${str.slice(0, maxLen - 1).trim()}…`;
 }
 
-export async function fetchBadgeDataUri(badgeUrl, fetchImpl = fetch) {
+export async function fetchBadgeDataUri(badgeUrl, fetchImpl = fetch, size = "small") {
   if (!badgeUrl || !/^https?:\/\//i.test(badgeUrl)) return "";
   // Append /small for TheSportsDB r2 images (250px, ~10-15KB) to keep SVG lightweight and fast.
   const optimizedUrl = /r2\.thesportsdb\.com\/images\/media\//i.test(badgeUrl) && !/\/(?:small|medium|tiny)$/i.test(badgeUrl)
-    ? `${badgeUrl}/small`
+    ? `${badgeUrl}/${size}`
     : badgeUrl;
   try {
     const res = await fetchImpl(optimizedUrl);
@@ -48,7 +48,7 @@ export async function fetchBadgeDataUri(badgeUrl, fetchImpl = fetch) {
     const contentType = (res.headers.get("content-type") || "image/png").split(";")[0].trim();
     if (!contentType.startsWith("image/")) return "";
     const buf = await res.arrayBuffer();
-    if (!buf.byteLength || buf.byteLength > 250_000) return "";
+    if (!buf.byteLength || buf.byteLength > 600_000) return "";
     return `data:${contentType};base64,${arrayBufferToBase64(buf)}`;
   } catch {
     return "";
@@ -150,5 +150,81 @@ export function buildMatchPosterSvg({
 
   <line x1="160" y1="576" x2="1120" y2="576" stroke="#334155" stroke-width="2" stroke-opacity="0.8" />
   <text x="640" y="636" text-anchor="middle" fill="#94a3b8" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="28" font-weight="600" letter-spacing="1">${footerText}</text>
+</svg>`;
+}
+
+const GOLD = "#d4af5a";
+const CARD_FONT = "Oswald, sans-serif";
+
+function cardTeamSide(cx, cy, dataUri, teamName) {
+  if (dataUri) {
+    return `<image x="${cx - 150}" y="${cy - 150}" width="300" height="300" preserveAspectRatio="xMidYMid meet" href="${dataUri}" />`;
+  }
+  const initials = escapeXml(teamInitials(String(teamName || "").replace(/\b(?:women'?s?|u-?\s?(?:18|19|20|21|23)s?)\b/gi, " ")));
+  return `
+    <circle cx="${cx}" cy="${cy}" r="128" fill="#111111" stroke="${GOLD}" stroke-width="5" />
+    <text x="${cx}" y="${cy + 34}" text-anchor="middle" fill="#f5f5f5" font-family="${CARD_FONT}" font-size="100" font-weight="600" letter-spacing="3">${initials}</text>
+    <text x="${cx}" y="${cy + 205}" text-anchor="middle" fill="#f5f5f5" font-family="${CARD_FONT}" font-size="40" font-weight="600" letter-spacing="1">${escapeXml(truncateText(teamName, 24).toUpperCase())}</text>`;
+}
+
+function cardCompetition(cx, cy, dataUri, competition) {
+  if (dataUri) {
+    return `
+    <rect x="${cx - 110}" y="${cy - 72}" width="220" height="144" fill="#000000" />
+    <image x="${cx - 100}" y="${cy - 66}" width="200" height="132" preserveAspectRatio="xMidYMid meet" href="${dataUri}" />`;
+  }
+  const label = escapeXml(truncateText(competition, 26).toUpperCase());
+  if (!label) return "";
+  const width = Math.min(560, Math.max(180, label.length * 22 + 60));
+  return `
+    <rect x="${cx - width / 2}" y="${cy - 34}" width="${width}" height="68" fill="#000000" />
+    <text x="${cx}" y="${cy + 14}" text-anchor="middle" fill="${GOLD}" font-family="${CARD_FONT}" font-size="40" font-weight="600" letter-spacing="3">${label}</text>`;
+}
+
+/**
+ * 1280x720 match card in the style of TheSportsDB thumbnails: black card, gold top rule and
+ * centre line, rugby-ball emblem, team badges either side and the competition logo below.
+ * Used for games TheSportsDB has no thumbnail for.
+ */
+export function buildRugbyCardSvg({
+  competition = "",
+  homeTeam = "",
+  awayTeam = "",
+  homeBadgeDataUri = "",
+  awayBadgeDataUri = "",
+  leagueBadgeDataUri = "",
+} = {}) {
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720">
+  <defs>
+    <linearGradient id="rule" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="${GOLD}" stop-opacity="0.15" />
+      <stop offset="0.5" stop-color="#f1d58c" />
+      <stop offset="1" stop-color="${GOLD}" stop-opacity="0.15" />
+    </linearGradient>
+    <linearGradient id="spine" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="${GOLD}" />
+      <stop offset="1" stop-color="${GOLD}" stop-opacity="0.35" />
+    </linearGradient>
+  </defs>
+  <rect width="1280" height="720" fill="#000000" />
+  <rect x="0" y="0" width="1280" height="6" fill="url(#rule)" />
+  <rect x="638.5" y="6" width="3" height="714" fill="url(#spine)" />
+
+  ${cardTeamSide(320, 330, homeBadgeDataUri, homeTeam)}
+  ${cardTeamSide(960, 330, awayBadgeDataUri, awayTeam)}
+
+  <g transform="translate(640 330)">
+    <circle r="64" fill="#000000" stroke="${GOLD}" stroke-width="4" />
+    <circle r="54" fill="none" stroke="${GOLD}" stroke-opacity="0.35" stroke-width="2" />
+    <g transform="rotate(-35)" stroke="#e8e8e8" fill="none" stroke-linecap="round">
+      <ellipse rx="36" ry="21" stroke-width="4" />
+      <line x1="-14" y1="0" x2="14" y2="0" stroke-width="3" />
+      <line x1="-8" y1="-5" x2="-8" y2="5" stroke-width="3" />
+      <line x1="0" y1="-5" x2="0" y2="5" stroke-width="3" />
+      <line x1="8" y1="-5" x2="8" y2="5" stroke-width="3" />
+    </g>
+  </g>
+
+  ${cardCompetition(640, 590, leagueBadgeDataUri, competition)}
 </svg>`;
 }

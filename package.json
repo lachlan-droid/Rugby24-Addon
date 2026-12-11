@@ -11,12 +11,14 @@
     "test:live": "node scripts/dry-run.mjs",
     "sync:kv": "node scripts/sync-kv.mjs",
     "backfill": "node scripts/backfill-nzbfinder.mjs",
-    "backfill:rugby24": "node scripts/backfill-rugby24.mjs"
+    "backfill:rugby24": "node scripts/backfill-rugby24.mjs",
+    "posters": "node scripts/render-posters.mjs"
   },
   "engines": {
     "node": ">=20"
   },
   "devDependencies": {
+    "@resvg/resvg-wasm": "^2.6.2",
     "wrangler": "^4.0.0"
   }
 }

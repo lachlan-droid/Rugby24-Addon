@@ -156,7 +156,9 @@ export function posterEndpointUrl(origin, basePath, sportKey, itemId) {
 export function archivePosterEndpointUrl(origin, basePath, archiveKey, idEvent) {
   const cleanOrigin = String(origin || "").replace(/\/+$/, "");
   const cleanBase = String(basePath || "").replace(/\/+$/, "");
-  return `${cleanOrigin}${cleanBase}/poster/archive/${encodeURIComponent(archiveKey)}/${encodeURIComponent(idEvent)}.svg`;
+  // Rugby games get a pre-rendered PNG match card (TheSportsDB-style); other sports keep the SVG.
+  const ext = archiveKey === "rugby-union" || archiveKey === "rugby-league" ? "png" : "svg";
+  return `${cleanOrigin}${cleanBase}/poster/archive/${encodeURIComponent(archiveKey)}/${encodeURIComponent(idEvent)}.${ext}`;
 }
 
 export function buildMatchMeta(sourceItem, cachedEvent, sportKey, { origin = "", basePath = "" } = {}) {

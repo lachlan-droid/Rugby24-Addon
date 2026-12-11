@@ -5,7 +5,8 @@ import { findArchiveEventById, syncArchiveCatalogs } from "./sportsdb/archive.js
 import { parseMatchItem, parseTeamSeriesItem } from "./sportsdb/parser.js";
 import { KvBundleStore, shouldLookupEventRecord } from "./cache/store.js";
 import { SportsReplayClient } from "./sports-replay/client.js";
-import { buildMatchPosterSvg, fetchBadgeDataUri } from "./poster/svg.js";
+import { buildMatchPosterSvg, buildRugbyCardSvg, fetchBadgeDataUri } from "./poster/svg.js";
+import { CARD_ARCHIVE_KEYS, buildBadgeIndex, cardInputsFor, posterKvKey } from "./poster/card.js";
 import {
   TorBoxClient,
   attachIndexerApiKey,
@@ -696,6 +697,63 @@ async function handleOkRuPlayRequest({ request, videoId, fileName = "", deps }) 
   return new Response(method === "HEAD" ? null : upstream.body, { status: upstream.status, headers });
 }
 
+/**
+ * Rugby match card for games without a TheSportsDB thumbnail. The PNG is drawn ahead of time by
+ * scripts/render-posters.mjs (too much CPU for the free Worker plan); until it exists, the same
+ * card is sent as SVG with a short cache so the PNG takes over once it is ready.
+ */
+async function handleMatchCardRequest({ request, archiveKey, idEvent, env, deps }) {
+  const cacheStorage = deps.cacheStorage === undefined
+    ? (typeof caches !== "undefined" ? caches.default : null)
+    : deps.cacheStorage;
+  if (cacheStorage) {
+    try {
+      const cached = await cacheStorage.match(request);
+      if (cached) return cached;
+    } catch {
+      // Ignore cache lookup failure
+    }
+  }
+  const putCache = async (response) => {
+    if (!cacheStorage) return response;
+    try {
+      await cacheStorage.put(request, response.clone());
+    } catch {
+      // Ignore edge cache put errors
+    }
+    return response;
+  };
+
+  const kv = env.SPORTSDB_CACHE;
+  const png = kv ? await kv.get(posterKvKey(archiveKey, idEvent), "arrayBuffer") : null;
+  if (png) {
+    const ttl = Math.max(Number(env.POSTER_CACHE_TTL_SECONDS || 2592000), 300);
+    return putCache(new Response(png, {
+      status: 200,
+      headers: { "Content-Type": "image/png", "Cache-Control": `public, max-age=${ttl}`, ...CORS_HEADERS },
+    }));
+  }
+
+  const { store } = createClients(env, deps);
+  const bundles = {};
+  for (const key of CARD_ARCHIVE_KEYS) bundles[key] = await store.getArchiveBundle(key);
+  const event = bundles[archiveKey]?.[idEvent]?.event;
+  if (!event) return textResponse("Not found", { status: 404 });
+  const inputs = cardInputsFor(event, archiveKey, buildBadgeIndex(bundles));
+  const fetchImpl = deps.fetchImpl || fetch;
+  const [homeBadgeDataUri, awayBadgeDataUri, leagueBadgeDataUri] = await Promise.all([
+    fetchBadgeDataUri(inputs.homeBadgeUrl, fetchImpl),
+    fetchBadgeDataUri(inputs.awayBadgeUrl, fetchImpl),
+    fetchBadgeDataUri(inputs.leagueBadgeUrl, fetchImpl),
+  ]);
+  const svg = buildRugbyCardSvg({ ...inputs, homeBadgeDataUri, awayBadgeDataUri, leagueBadgeDataUri });
+  return putCache(textResponse(svg, {
+    status: 200,
+    contentType: "image/svg+xml; charset=utf-8",
+    cacheControl: "public, max-age=600",
+  }));
+}
+
 async function handlePosterRequest({ request, sportKey, itemId, isArchive = false, env, deps }) {
   const effectiveSport = isArchive ? (ARCHIVE_SPORTS[sportKey]?.sportKey || "rugby") : sportKey;
   if (!SPORTS_CONFIG[effectiveSport]) return textResponse("Unknown sport", { status: 404 });
@@ -1003,6 +1061,18 @@ export async function handleFetch(request, env, ctx, deps = {}) {
         mode: "resolve",
         kind: decodeURIComponent(playResolveMatch[1]),
         idOrToken: decodeURIComponent(playResolveMatch[2]),
+        env,
+        deps,
+      });
+    }
+
+    // /poster/archive/:archiveKey/:idEvent.png: pre-rendered rugby match card
+    const archiveCardMatch = path.match(/^\/poster\/archive\/(rugby-(?:union|league))\/(.+)\.png$/i);
+    if (archiveCardMatch) {
+      return await handleMatchCardRequest({
+        request,
+        archiveKey: archiveCardMatch[1].toLowerCase(),
+        idEvent: decodeURIComponent(archiveCardMatch[2]),
         env,
         deps,
       });
