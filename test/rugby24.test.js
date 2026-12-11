@@ -210,7 +210,9 @@ test("backfillFromRugby24 links SportsDB events, creates stubs, skips known page
   assert.equal(stats.stored, 2);
   assert.equal(stats.linkedSportsDb, 1);
   assert.equal(stats.stubs, 1);
-  assert.equal(stats.junkRemoved, 1);
+  assert.equal(stats.junkRemoved, 0); // the junk Usenet-only stand-in is removed with all Usenet entries
+  assert.equal(stats.usenetGamesRemoved, 1);
+  assert.equal(stats.usenetStreamsRemoved, 2);
   assert.equal(stats.pruned, 1);
   assert.ok(!fetched.some((u) => u.includes("penrith")));
 
@@ -219,7 +221,7 @@ test("backfillFromRugby24 links SportsDB events, creates stubs, skips known page
   assert.equal(chiefs.event.strThumb, "https://r2.thesportsdb.com/thumb.jpg");
   assert.equal(chiefs.streams[0].kind, "okru");
   assert.equal(chiefs.streams[0].videoId, "14613193362132");
-  assert.equal(chiefs.streams[1].title, "Super.Rugby.Chiefs.v.Crusaders.1080p");
+  assert.equal(chiefs.streams.length, 1); // Usenet release stripped: rugby is Rugby24-only
   const stub = union["r24-bath-saracens-2026-11-29"];
   assert.ok(stub);
   assert.equal(stub.event.strLeague, "Premiership Rugby");
@@ -564,7 +566,7 @@ test("archive titles read 'Competition Round: Home vs Away'", async () => {
   );
   assert.equal(
     archiveMatchTitle({ strEvent: "RC Toulonnais vs Section Paloise", strHomeTeam: "RC Toulonnais", strAwayTeam: "Section Paloise", strLeague: "French Top 14", intRound: "8" }, "rugby-union", ok("toulon-v-pau-full-match-replay-top-14-24-october-2026")),
-    "Top 14 Round 8: Toulon vs Pau",
+    "Top 14 R8: Toulon vs Pau",
   );
   assert.equal(archiveMatchTitle({ strEvent: "Sale Sharks vs Exeter Chiefs", strLeague: "Premiership Rugby" }, "rugby-union", []), "Premiership Rugby: Sale Sharks vs Exeter Chiefs");
   assert.equal(archiveMatchTitle({ strEvent: "UFC 310", strLeague: "UFC" }, "ufc", []), "UFC 310");

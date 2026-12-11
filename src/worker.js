@@ -160,8 +160,8 @@ async function handleCatalogRequest({ type, catalogId, extras, env, origin, base
     const bundle = await store.getArchiveBundle(route.archiveKey);
     const records = Object.values(bundle || {})
       .filter((rec) => rec?.event)
-      // Guests only see games they can play instantly
-      .filter((rec) => !guest || (rec.streams || []).some((s) => s?.kind === "okru"));
+      // Rugby rows (and guests) only list games with an instant Rugby24 / OK.ru stream
+      .filter((rec) => !(guest || RUGBY24_ONLY_KEYS.has(route.archiveKey)) || (rec.streams || []).some((s) => s?.kind === "okru"));
     const hasAnyPlayable = records.some((rec) => Array.isArray(rec.streams) && rec.streams.length > 0);
     // When playable Usenet matches are indexed for this sport, prioritize them and omit unplayable stubs
     const visible = hasAnyPlayable
@@ -379,6 +379,9 @@ async function handleMetaRequest({ type, itemId, env, ctx, origin, basePath, dep
   return jsonResponse({ meta: null }, { status: 404 });
 }
 
+// Rugby comes only from Rugby24 (instant OK.ru); Usenet / TorBox stay for UFC.
+const RUGBY24_ONLY_KEYS = new Set(["rugby-union", "rugby-league"]);
+
 async function handleStreamRequest({ type, itemId, env, origin, basePath, deps, guest = false }) {
   if (type !== "movie") return jsonResponse({ streams: [] });
   const { sportsDbClient, torboxClient, store } = createClients(env, { ...deps, maxSubrequests: 4 });
@@ -427,15 +430,16 @@ async function handleStreamRequest({ type, itemId, env, origin, basePath, deps, 
     const sportKey = ARCHIVE_SPORTS[found.archiveKey]?.sportKey || "rugby";
     const queries = buildSearchQueries(found.event, sportKey);
     const allIndexed = Array.isArray(found.streams) ? found.streams : [];
-    // Guests only ever get instant OK.ru streams (no TorBox / Usenet on the owner's account)
-    const indexedStreams = guest ? allIndexed.filter((s) => s?.kind === "okru") : allIndexed;
+    // Rugby (and guests) only ever get instant Rugby24 / OK.ru streams: no TorBox / Usenet
+    const rugby24Only = guest || RUGBY24_ONLY_KEYS.has(found.archiveKey);
+    const indexedStreams = rugby24Only ? allIndexed.filter((s) => s?.kind === "okru") : allIndexed;
 
     const hasInstantOkRu = indexedStreams.some((s) => s?.kind === "okru" && s.videoId);
 
     let myDownloads = [];
     let searchResults = [];
     // Rugby24 / OK.ru instant streams win outright: skip TorBox round-trips entirely for a fast response
-    if (!guest && !hasInstantOkRu && torboxClient.isConfigured && queries.length) {
+    if (!rugby24Only && !hasInstantOkRu && torboxClient.isConfigured && queries.length) {
       if (indexedStreams.length > 0) {
         // Pre-indexed NZBFinder streams are already in KV; only check user's personal TorBox library for instant-play
         myDownloads = await torboxClient.searchMyDownloads(queries[0], { limit: 20 });

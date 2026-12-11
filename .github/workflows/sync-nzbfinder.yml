@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       sport:
-        description: "Sport to sync (all, ufc, rugby-league, rugby-union, nba, nfl, cricket)"
+        description: "Sport to sync (all, ufc, nba, nfl, cricket). Rugby comes from Rugby24 only."
         required: false
         default: "all"
       days:

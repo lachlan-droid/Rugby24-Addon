@@ -574,13 +574,13 @@ test("Rugby24 OK.ru streams emit 1 instant /play/okru link and proxy 206 Range r
 
   // Genre filter uses the friendly league name
   const genreRes = await handleFetch(new Request("https://addon.workers.dev/tok/catalog/movie/archive-rugby-union/genre=Super%20Rugby.json"), env, {}, deps);
-  assert.equal((await genreRes.json()).metas.length, 2);
+  assert.equal((await genreRes.json()).metas.length, 1);
 
-  // Catalog: strict newest-first by date
+  // Catalog: rugby lists only games with a Rugby24 stream (the Usenet-only Blues v Brumbies is hidden)
   const catRes = await handleFetch(new Request("https://addon.workers.dev/tok/catalog/movie/archive-rugby-union.json"), env, {}, deps);
   const cat = await catRes.json();
-  assert.deepEqual(cat.metas.map((m) => m.id), ["sportsdb:2400002", "sportsdb:2400001"]);
-  assert.equal(cat.metas[1].poster, "https://r2.thesportsdb.com/images/media/event/thumb/chiefs.jpg");
+  assert.deepEqual(cat.metas.map((m) => m.id), ["sportsdb:2400001"]);
+  assert.equal(cat.metas[0].poster, "https://r2.thesportsdb.com/images/media/event/thumb/chiefs.jpg");
 
   const streamRes = await handleFetch(new Request("https://addon.workers.dev/tok/stream/movie/sportsdb%3A2400001.json"), env, {}, deps);
   const { streams } = await streamRes.json();
