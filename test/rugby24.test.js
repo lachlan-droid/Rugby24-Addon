@@ -702,3 +702,19 @@ test("rounds are looked up for every competition, not only the configured league
   assert.ok(!union["r24-tasman-otago-2026-09-27"]);
   assert.ok(calls.every((c) => c.startsWith("4620/") && c.endsWith("/2026")), calls.join(", "));
 });
+
+test("an older season can be imported on purpose and kept past the 12-month cleanup", async () => {
+  const { isExpiredRecord } = await import("../src/sportsdb/archive.js");
+  const now = Date.parse("2026-12-11T00:00:00Z");
+  const entries = [
+    { url: "https://rugby24.net/australia-v-argentina-full-match-replay-rugby-championship-16-august-2025", lastmod: "2025-08-17" },
+    { url: "https://rugby24.net/chiefs-v-crusaders-full-match-replay-super-rugby-16-august-2025", lastmod: "2025-08-17" },
+    { url: "https://rugby24.net/australia-v-new-zealand-full-match-replay-rugby-championship-2-october-2024", lastmod: "2024-10-03" },
+  ];
+  const picked = selectRugby24Matches(entries, { from: "2025-01-01", to: "2025-12-31", competition: "rugby championship", nowMs: now });
+  assert.deepEqual(picked.map((m) => m.dateEvent), ["2025-08-16"]);
+  assert.equal(selectRugby24Matches(entries, { nowMs: now }).length, 0); // the rolling window still excludes them
+  const old = { event: { dateEvent: "2025-08-16" }, streams: [{ kind: "okru", videoId: "1" }] };
+  assert.equal(isExpiredRecord(old, now), true);
+  assert.equal(isExpiredRecord({ ...old, streams: [{ kind: "okru", videoId: "1", keep: true }] }, now), false);
+});

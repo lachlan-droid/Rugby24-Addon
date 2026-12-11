@@ -13,6 +13,12 @@ export function isWithinLast12Months(dateEvent, nowMs = Date.now()) {
   return eventMs >= cutoffMs && eventMs <= todayEndMs;
 }
 
+/** Older than 12 months, unless one of its streams was imported with `keep` (an older season on purpose). */
+export function isExpiredRecord(record, nowMs = Date.now()) {
+  if ((record?.streams || []).some((s) => s?.keep)) return false;
+  return !isWithinLast12Months(record?.event?.dateEvent, nowMs);
+}
+
 /**
  * Syncs 12-month season schedules from TheSportsDB into bundled KV keys (`archive:<key>`).
  * Throttles each league+season to once every 6 hours and respects the client subrequest budget.
@@ -78,7 +84,7 @@ export async function syncArchiveCatalogs({
     const bundleKey = archiveBundleKey(archiveKey);
     const bundle = await store.getArchiveBundle(archiveKey);
     for (const [idEvent, record] of Object.entries(bundle)) {
-      if (!isWithinLast12Months(record?.event?.dateEvent, nowMs)) {
+      if (isExpiredRecord(record, nowMs)) {
         delete bundle[idEvent];
         store.recordDelete(bundleKey, idEvent);
         stats.eventsPruned += 1;

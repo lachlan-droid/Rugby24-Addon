@@ -5,7 +5,9 @@
 //   node scripts/backfill-rugby24.mjs --days=30 --enrich=200 --slow   # one-off: SportsDB posters for the last 30 days
 //   node scripts/backfill-rugby24.mjs --days=7 --per-league=30 --enrich=400 --slow   # last 30 games of every genre
 //   node scripts/backfill-rugby24.mjs --days=3 --round-days=365 --rounds=400 --slow   # one-off: add missing rounds to every game
-//   options: --rounds=N (TheSportsDB round lookups per run, default 12), --round-days=N (default refresh-days), --refresh-days=N (default min(days,30)), --max-pages=N, --include-highlights
+//   node scripts/backfill-rugby24.mjs --from=2026-01-01 --to=2026-04-30 --competition="six nations" --enrich=60 --round-days=730 --slow
+//                                                       # one season of one competition (any age); add --keep to stop the 12-month cleanup removing it
+//   options: --from=YYYY-MM-DD --to=YYYY-MM-DD --competition=<regex> --keep, --rounds=N (TheSportsDB round lookups per run, default 12), --round-days=N (default refresh-days), --refresh-days=N (default min(days,30)), --max-pages=N, --include-highlights
 //
 // Requires CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID (KV namespace id is read from wrangler.toml
 // unless CLOUDFLARE_KV_NAMESPACE_ID is set). Optional SPORTSDB_API_KEY for uncached SportsDB lookups.
@@ -141,7 +143,11 @@ const stats = await backfillFromRugby24({
   refreshDays,
   perLeagueRecent,
   maxRoundLookups,
-  roundDays: Math.min(Math.max(Number(getArgValue("--round-days", String(refreshDays))) || 0, 0), 365),
+  roundDays: Math.min(Math.max(Number(getArgValue("--round-days", String(refreshDays))) || 0, 0), 730),
+  from: getArgValue("--from", ""),
+  to: getArgValue("--to", ""),
+  competition: getArgValue("--competition", ""),
+  keep: process.argv.includes("--keep"),
   log: (line) => console.log(line),
 });
 

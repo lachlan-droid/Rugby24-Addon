@@ -1,7 +1,7 @@
 import { normalizeKey } from "../sportsdb/aliases.js";
 import { parseNabXml } from "../torbox/client.js";
 import { classifyRelease, formatBytes, scoreReleaseMatch } from "../torbox/matcher.js";
-import { isWithinLast12Months } from "../sportsdb/archive.js";
+import { isExpiredRecord, isWithinLast12Months } from "../sportsdb/archive.js";
 
 const JUNK_RELEASE_RE = /\b(?:truepdf|ebook|epub|mp3|flac|magazine|charts?|schlager|audiobook|soundtrack|podcast|weigh[\s._-]*in|press[\s._-]*conference|embedded[\s._-]*vlog|countdown[\s._-]*to|pre[\s._-]*match|post[\s._-]*match|rain[\s._-]*delay|ultimate[\s._-]*knockouts|best[\s._-]*of|in[\s._-]*the[\s._-]*noughties)\b/i;
 const MIN_VIDEO_BYTES = 120 * 1024 * 1024; // 120 MB minimum to exclude PDFs/samples/audio
@@ -543,7 +543,7 @@ export async function backfillSportFromNzbFinder({
   const updatedBundle = await store.getArchiveBundle(archiveKey);
   let pruned = 0;
   for (const [id, rec] of Object.entries(updatedBundle)) {
-    const expired = !isWithinLast12Months(rec?.event?.dateEvent, nowMs);
+    const expired = isExpiredRecord(rec, nowMs);
     const staleNzb = maxAgeDays >= 300 && id.startsWith("nzb-") && !freshlySeenIds.has(id);
     if (expired || staleNzb) {
       delete updatedBundle[id];
