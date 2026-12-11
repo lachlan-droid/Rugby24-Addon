@@ -24,6 +24,7 @@ import {
   formatBytes,
 } from "../torbox/matcher.js";
 import { normalizeDownloadKind, pickBestVideoFile } from "../torbox/client.js";
+import { parseRugby24Url } from "../rugby24/client.js";
 
 export const ADDON_ID = "com.sportsdb.replay.companion";
 export const ADDON_VERSION = "2.2.0";
@@ -240,19 +241,43 @@ export function buildMatchMeta(sourceItem, cachedEvent, sportKey, { origin = "",
   };
 }
 
-export function buildArchiveMatchMeta(event, archiveKey, { origin = "", basePath = "" } = {}) {
+/** Round label: the Rugby24 page wording first ("Semi Final", "Round 12"), else TheSportsDB's round number. */
+export function archiveRoundLabel(event = {}, streams = []) {
+  const pageUrl = (streams || []).find((s) => s?.kind === "okru" && s.pageUrl)?.pageUrl;
+  if (pageUrl) {
+    const round = parseRugby24Url(pageUrl).round;
+    if (round) return round;
+  }
+  const n = Number(event.intRound);
+  return Number.isInteger(n) && n >= 1 && n <= 60 ? `Round ${n}` : "";
+}
+
+/** "Super Rugby Round 12: Chiefs vs Crusaders" (rugby rows); teams from the Rugby24 page when available. */
+export function archiveMatchTitle(event = {}, archiveKey = "", streams = []) {
+  const plain = event.strEvent || [event.strHomeTeam, event.strAwayTeam].filter(Boolean).join(" vs ");
+  if (archiveKey !== "rugby-union" && archiveKey !== "rugby-league") return plain;
+  const pageUrl = (streams || []).find((s) => s?.kind === "okru" && s.pageUrl)?.pageUrl;
+  const page = pageUrl ? parseRugby24Url(pageUrl) : null;
+  const teams = page?.homeTeam && page?.awayTeam ? page.title : plain;
+  const league = displayLeagueName(event, archiveKey);
+  const prefix = [league && league !== "Other" ? league : "", archiveRoundLabel(event, streams)].filter(Boolean).join(" ");
+  return prefix ? `${prefix}: ${teams}` : teams;
+}
+
+export function buildArchiveMatchMeta(event, archiveKey, { origin = "", basePath = "", streams = [] } = {}) {
   const cfg = ARCHIVE_SPORTS[archiveKey] || { sportKey: "rugby", sportLabel: "Sports" };
   const id = `sportsdb:${event.idEvent}`;
   const fallbackPoster = origin ? archivePosterEndpointUrl(origin, basePath, archiveKey, event.idEvent) : "";
   const artwork = event.strThumb || fallbackPoster || undefined;
   const background = event.strThumb || event.strBanner || fallbackPoster || undefined;
   const logo = event.strLeagueBadge || undefined;
-  const displayName = event.strEvent || [event.strHomeTeam, event.strAwayTeam].filter(Boolean).join(" vs ");
+  const displayName = archiveMatchTitle(event, archiveKey, streams);
   const league = displayLeagueName(event, archiveKey) || event.strLeague || cfg.sportLabel;
+  const roundLabel = archiveRoundLabel(event, streams);
   const date = event.dateEvent || "";
   const genres = [...new Set([cfg.sportLabel, league].filter(Boolean))];
 
-  const seasonRound = [event.strSeason, event.intRound ? `Round ${event.intRound}` : ""]
+  const seasonRound = [event.strSeason, roundLabel]
     .filter(Boolean)
     .join(", ");
   const descParts = [

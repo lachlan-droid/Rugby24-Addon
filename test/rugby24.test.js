@@ -550,3 +550,22 @@ test("Hong Kong China and PM's XIII parse cleanly", () => {
   const pm = parseRugby24Url("https://rugby24.net/papua-new-guinea-v-australia-prime-ministers-xiii-full-match-replay-3-october-2026");
   assert.equal(pm.archiveKey, "rugby-league");
 });
+
+test("archive titles read 'Competition Round: Home vs Away'", async () => {
+  const { archiveMatchTitle } = await import("../src/stremio/mapper.js");
+  const ok = (slug) => [{ kind: "okru", pageUrl: `https://rugby24.net/${slug}` }];
+  assert.equal(
+    archiveMatchTitle(
+      { strEvent: "Chiefs Super Rugby vs Crusaders Super Rugby", strHomeTeam: "Chiefs Super Rugby", strAwayTeam: "Crusaders Super Rugby", strLeague: "Super Rugby", intRound: "125" },
+      "rugby-union",
+      ok("chiefs-v-crusaders-full-match-replay-super-rugby-pacific-semi-final-12-june-2026"),
+    ),
+    "Super Rugby Semi Final: Chiefs vs Crusaders",
+  );
+  assert.equal(
+    archiveMatchTitle({ strEvent: "RC Toulonnais vs Section Paloise", strHomeTeam: "RC Toulonnais", strAwayTeam: "Section Paloise", strLeague: "French Top 14", intRound: "8" }, "rugby-union", ok("toulon-v-pau-full-match-replay-top-14-24-october-2026")),
+    "Top 14 Round 8: Toulon vs Pau",
+  );
+  assert.equal(archiveMatchTitle({ strEvent: "Sale Sharks vs Exeter Chiefs", strLeague: "Premiership Rugby" }, "rugby-union", []), "Premiership Rugby: Sale Sharks vs Exeter Chiefs");
+  assert.equal(archiveMatchTitle({ strEvent: "UFC 310", strLeague: "UFC" }, "ufc", []), "UFC 310");
+});
