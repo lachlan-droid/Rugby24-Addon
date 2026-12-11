@@ -11,6 +11,19 @@ export function posterKvKey(archiveKey, idEvent) {
   return `${POSTER_KEY_PREFIX}${archiveKey}:${idEvent}`;
 }
 
+/**
+ * Crests for teams TheSportsDB has but no matched game has supplied yet (keys are normalized
+ * names; women's and U20 sides fall back to these too).
+ */
+const TEAM_BADGE_OVERRIDES = new Map([
+  ["waratahs", "https://r2.thesportsdb.com/images/media/team/badge/yx31xh1555683522.png"],
+  ["nsw waratahs", "https://r2.thesportsdb.com/images/media/team/badge/yx31xh1555683522.png"],
+  ["new south wales waratahs", "https://r2.thesportsdb.com/images/media/team/badge/yx31xh1555683522.png"],
+  ["hong kong", "https://r2.thesportsdb.com/images/media/team/badge/9zynsz1719407896.png"],
+  ["hong kong china", "https://r2.thesportsdb.com/images/media/team/badge/9zynsz1719407896.png"],
+  ["hong kong rugby", "https://r2.thesportsdb.com/images/media/team/badge/9zynsz1719407896.png"],
+]);
+
 const isStub = (id = "") => /^(?:r24|nzb)-/.test(String(id));
 
 /** Team/league names without " Women", " U20" etc., so age-grade and women's sides use the senior crest. */
@@ -49,6 +62,8 @@ export function buildBadgeIndex(bundlesByKey = {}) {
 export function findTeamBadge(index, name = "") {
   if (!name) return "";
   for (const candidate of [name, baseTeamName(name)]) {
+    const override = TEAM_BADGE_OVERRIDES.get(normalizeKey(candidate));
+    if (override) return override;
     const exact = index.teams.get(normalizeKey(candidate));
     if (exact) return exact.badge;
   }

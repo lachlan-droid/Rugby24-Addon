@@ -137,3 +137,9 @@ test("rugby games point at the PNG match card; the Worker serves it from KV, or 
   const missing = await handleFetch(new Request("https://a.dev/tok/poster/archive/rugby-union/nope.png"), env, {}, deps);
   assert.equal(missing.status, 404);
 });
+
+test("Waratahs and Hong Kong crests are known even before TheSportsDB matches one of their games", () => {
+  const empty = { teams: new Map(), leagues: new Map() };
+  assert.match(findTeamBadge(empty, "Waratahs Women"), /yx31xh1555683522\.png$/);
+  assert.match(findTeamBadge(empty, "Hong Kong China"), /9zynsz1719407896\.png$/);
+});
