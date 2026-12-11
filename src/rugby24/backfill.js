@@ -3,6 +3,7 @@ import { isWithinLast12Months } from "../sportsdb/archive.js";
 import { ARCHIVE_SPORTS, displayLeagueName } from "../sportsdb/leagues.js";
 import { sanitizeEventRecord, teamsAgree } from "../sportsdb/client.js";
 import { archiveBundleKey } from "../cache/store.js";
+import { archiveRoundLabel } from "../stremio/mapper.js";
 import { scoreReleaseMatch } from "../torbox/matcher.js";
 import {
   RUGBY24_SITEMAP_URL,
@@ -548,6 +549,142 @@ export async function refreshRecentArtwork({
   return result;
 }
 
+// TheSportsDB knockout codes (NRL 2026: 125 finals week 1, 150 semis, 180 prelims, 200 grand final).
+const FINALS_ROUND_CODES = [125, 150, 160, 170, 180, 200];
+
+/** The configured TheSportsDB league (id + season type) a stored game belongs to, if any. */
+export function configuredLeagueFor(event = {}, archiveKey = "") {
+  const leagues = ARCHIVE_SPORTS[archiveKey]?.leagues || [];
+  const byId = event.idLeague ? leagues.find((l) => l.id === String(event.idLeague)) : null;
+  if (byId) return byId;
+  const name = displayLeagueName(event, archiveKey);
+  return leagues.find((l) => displayLeagueName({ strLeague: l.name }, archiveKey) === name) || null;
+}
+
+export function seasonForDate(league, dateEvent = "") {
+  const year = Number(String(dateEvent).slice(0, 4));
+  const month = Number(String(dateEvent).slice(5, 7));
+  if (!year) return "";
+  if (league?.seasonType !== "split") return String(year);
+  return month >= 8 ? `${year}-${year + 1}` : `${year - 1}-${year}`;
+}
+
+/**
+ * Round numbers to try for a game, best guess first: a week-by-week estimate from the nearest game
+ * with a known round (same league), then the finals codes. With no nearby anchor, every round in order.
+ */
+export function roundCandidates(dateEvent, anchors = []) {
+  let best = null;
+  for (const a of anchors) {
+    const gap = gapDays(a.dateEvent, dateEvent);
+    if (gap <= 70 && (!best || gap < best.gap)) best = { ...a, gap };
+  }
+  if (!best) return [...Array.from({ length: 40 }, (_, i) => i + 1), ...FINALS_ROUND_CODES];
+  const sign = String(dateEvent) >= String(best.dateEvent) ? 1 : -1;
+  const est = best.round + sign * Math.round(best.gap / 7);
+  const regular = [est, est - 1, est + 1, est - 2, est + 2].filter((r) => r >= 1 && r <= 60);
+  // Later than every known round of the season: most likely a finals game
+  const lastKnown = Math.max(...anchors.filter((a) => gapDays(a.dateEvent, dateEvent) <= 70).map((a) => a.round));
+  return est > lastKnown
+    ? [...new Set([...FINALS_ROUND_CODES, ...regular])]
+    : [...new Set([...regular, ...FINALS_ROUND_CODES])];
+}
+
+/**
+ * Games whose title has no round (no round on the Rugby24 page and none stored from TheSportsDB) are
+ * looked up round by round on TheSportsDB (`eventsround.php`). Linked games get the round number;
+ * stand-ins are moved onto the real TheSportsDB event, which carries the round. Streams are kept as is.
+ */
+export async function fillMissingRounds({
+  store,
+  sportsDbClient,
+  days = 365,
+  nowMs = Date.now(),
+  nowIso = new Date(nowMs).toISOString(),
+  maxLookups = 0,
+  log = () => {},
+} = {}) {
+  const result = { filled: 0, relinked: 0, lookups: 0, missing: 0 };
+  if (!sportsDbClient?.fetchEventsByRound || maxLookups <= 0) return result;
+  const canLookup = () => result.lookups < maxLookups && sportsDbClient.hasBudget(1);
+
+  for (const key of RUGBY24_ARCHIVE_KEYS) {
+    const bundle = await store.getArchiveBundle(key);
+    const groups = new Map();
+    const anchorsByLeague = new Map();
+    for (const [id, rec] of Object.entries(bundle)) {
+      const ev = rec?.event;
+      if (!ev?.dateEvent) continue;
+      const league = configuredLeagueFor(ev, key);
+      if (!league) continue;
+      const n = Number(ev.intRound);
+      if (Number.isInteger(n) && n >= 1 && n <= 60) {
+        if (!anchorsByLeague.has(league.id)) anchorsByLeague.set(league.id, []);
+        anchorsByLeague.get(league.id).push({ round: n, dateEvent: ev.dateEvent });
+      }
+      if (!(rec.streams || []).length || !isWithinDays(ev.dateEvent, days, nowMs)) continue;
+      if (archiveRoundLabel(ev, rec.streams)) continue;
+      const season = seasonForDate(league, ev.dateEvent);
+      const groupKey = `${league.id}|${season}`;
+      if (!groups.has(groupKey)) groups.set(groupKey, { league, season, items: [] });
+      groups.get(groupKey).items.push({ id, rec });
+    }
+
+    for (const { league, season, items } of groups.values()) {
+      const anchors = anchorsByLeague.get(league.id) || [];
+      const fetched = new Map();
+      items.sort((a, b) => b.rec.event.dateEvent.localeCompare(a.rec.event.dateEvent));
+      for (const { id, rec } of items) {
+        if (!bundle[id]) continue;
+        const ev = rec.event;
+        const probe = { sportKey: "rugby", homeTeam: ev.strHomeTeam, awayTeam: ev.strAwayTeam, cleanTitle: ev.strEvent, league: ev.strLeague || "" };
+        const findIn = (events) => (events || []).find((c) => gapDays(c.dateEvent, ev.dateEvent) <= 2 && teamsAgree(probe, c));
+        // Rounds fetched for earlier games first, then new ones
+        let match = null;
+        for (const events of fetched.values()) {
+          match = findIn(events);
+          if (match) break;
+        }
+        for (const r of match ? [] : roundCandidates(ev.dateEvent, anchors)) {
+          if (fetched.has(r)) continue;
+          // Past the end of the regular season (two empty rounds in a row): go straight to finals
+          if (r <= 60 && r > 2 && fetched.get(r - 1)?.length === 0 && fetched.get(r - 2)?.length === 0) continue;
+          if (!canLookup()) break;
+          result.lookups += 1;
+          const events = await sportsDbClient.fetchEventsByRound(league.id, r, season);
+          fetched.set(r, events);
+          for (const c of events || []) {
+            const n = Number(c.intRound);
+            if (n >= 1 && n <= 60 && c.dateEvent) anchors.push({ round: n, dateEvent: c.dateEvent });
+          }
+          match = findIn(events);
+          if (match) break;
+        }
+        const label = `${ev.dateEvent} ${ev.strEvent}`;
+        if (!match || !archiveRoundLabel(match, [])) {
+          result.missing += 1;
+          log(`  round not found: [${key}] ${label}`);
+          continue;
+        }
+        if (!match.strLeague) match.strLeague = ev.strLeague || league.name;
+        if (isStubId(id)) {
+          let streams = bundle[match.idEvent]?.streams || [];
+          for (const s of [...(rec.streams || [])].reverse()) streams = s?.kind === "okru" ? mergeOkRuStream(streams, s) : [...streams, s];
+          await store.setArchiveEvent(key, "rugby", match, nowIso, streams.slice(0, 10));
+          delete bundle[id];
+          store.recordDelete(archiveBundleKey(key), id);
+          result.relinked += 1;
+        } else {
+          await store.setArchiveEvent(key, "rugby", { ...ev, intRound: match.intRound, strSeason: ev.strSeason || match.strSeason }, nowIso, rec.streams);
+        }
+        result.filled += 1;
+        log(`  round added: [${key}] ${label} -> ${archiveRoundLabel(match, [])}`);
+      }
+    }
+  }
+  return result;
+}
+
 /**
  * Discovers Rugby24.net replays via sitemap, extracts OK.ru embed ids, links each match to the
  * TheSportsDB event already in `archive:rugby-union` / `archive:rugby-league` (or looks it up),
@@ -566,6 +703,8 @@ export async function backfillFromRugby24({
   poolLeagueResults = true,
   maxLastmodAgeDays = null,
   perLeagueRecent = 0,
+  maxRoundLookups = 0,
+  roundDays = refreshDays,
   nowMs = Date.now(),
   log = () => {},
 } = {}) {
@@ -700,6 +839,13 @@ export async function backfillFromRugby24({
   stats.relinked = artwork.relinked;
   stats.thumbsUpdated = artwork.thumbsUpdated;
   stats.sportsDbLookups += artwork.lookups;
+
+  // Titles read "NRL R26: ..." / "NRL Preliminary Final: ...": fill in rounds TheSportsDB knows about.
+  const rounds = await fillMissingRounds({ store, sportsDbClient, days: roundDays, nowMs, nowIso, maxLookups: maxRoundLookups, log });
+  stats.roundsFilled = rounds.filled;
+  stats.roundsRelinked = rounds.relinked;
+  stats.roundsMissing = rounds.missing;
+  stats.sportsDbLookups += rounds.lookups;
   const stillMissing = findRecordsNeedingArtwork(
     Object.fromEntries(await Promise.all(RUGBY24_ARCHIVE_KEYS.map(async (k) => [k, await store.getArchiveBundle(k)]))),
     refreshDays,

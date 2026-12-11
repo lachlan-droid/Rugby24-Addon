@@ -36,6 +36,7 @@ import {
   parseExtraSegment,
   resolveCatalogRoute,
   sportKeyFromTeamSeriesId,
+  archiveRoundLabel,
 } from "./stremio/mapper.js";
 import { OKRU_USER_AGENT, pickOkRuVideo, resolveOkRuStreams } from "./rugby24/client.js";
 import { backfillFromRugby24 } from "./rugby24/backfill.js";
@@ -716,10 +717,12 @@ async function handlePosterRequest({ request, sportKey, itemId, isArchive = fals
   const { replayClient, store } = createClients(env, { ...deps, maxSubrequests: 4 });
   let event = null;
   let sourceItem = null;
+  let archiveStreams = [];
 
   if (isArchive) {
     const bundle = await store.getArchiveBundle(sportKey);
     event = bundle[itemId]?.event || null;
+    archiveStreams = bundle[itemId]?.streams || [];
   } else {
     const eventBundle = await store.getEventBundle(effectiveSport);
     event = eventBundle[itemId]?.event || null;
@@ -758,7 +761,7 @@ async function handlePosterRequest({ request, sportKey, itemId, isArchive = fals
     awayTeam,
     title: event?.strEvent || parsed.cleanTitle,
     date,
-    round: event?.intRound || "",
+    round: event ? archiveRoundLabel(event, archiveStreams).replace(/^R(\d+)$/, "Round $1") : "",
     venue: event?.strVenue || "",
     homeBadgeDataUri,
     awayBadgeDataUri,

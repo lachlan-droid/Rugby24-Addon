@@ -571,3 +571,67 @@ test("archive titles read 'Competition Round: Home vs Away'", async () => {
   assert.equal(archiveMatchTitle({ strEvent: "Sale Sharks vs Exeter Chiefs", strLeague: "Premiership Rugby" }, "rugby-union", []), "Premiership Rugby: Sale Sharks vs Exeter Chiefs");
   assert.equal(archiveMatchTitle({ strEvent: "UFC 310", strLeague: "UFC" }, "ufc", []), "UFC 310");
 });
+
+test("NRL finals codes from TheSportsDB become finals names in titles", async () => {
+  const { archiveMatchTitle, sportsDbRoundLabel } = await import("../src/stremio/mapper.js");
+  const nrl = (intRound) => ({ strEvent: "Penrith Panthers vs Newcastle Knights", strHomeTeam: "Penrith Panthers", strAwayTeam: "Newcastle Knights", strLeague: "Australian National Rugby League", intRound });
+  assert.equal(archiveMatchTitle(nrl("26"), "rugby-league", []), "NRL R26: Penrith Panthers vs Newcastle Knights");
+  assert.equal(archiveMatchTitle(nrl("125"), "rugby-league", []), "NRL Finals Week 1: Penrith Panthers vs Newcastle Knights");
+  assert.equal(archiveMatchTitle(nrl("150"), "rugby-league", []), "NRL Semi Final: Penrith Panthers vs Newcastle Knights");
+  assert.equal(archiveMatchTitle(nrl("180"), "rugby-league", []), "NRL Preliminary Final: Penrith Panthers vs Newcastle Knights");
+  assert.equal(archiveMatchTitle(nrl("200"), "rugby-league", []), "NRL Grand Final: Penrith Panthers vs Newcastle Knights");
+  assert.equal(sportsDbRoundLabel("150", "United Rugby Championship"), "Semi Final");
+  assert.equal(sportsDbRoundLabel("500", "NRL"), "");
+  assert.equal(sportsDbRoundLabel("", "NRL"), "");
+  // The Rugby24 page wording still wins
+  assert.equal(
+    archiveMatchTitle(nrl("125"), "rugby-league", [{ kind: "okru", pageUrl: "https://rugby24.net/penrith-panthers-v-newcastle-knights-full-match-replay-nrl-qualifying-final-13-september-2026" }]),
+    "NRL Qualifying Final: Penrith Panthers vs Newcastle Knights",
+  );
+});
+
+test("missing rounds are filled from TheSportsDB rounds: linked games get the number, stand-ins are relinked", async () => {
+  const { fillMissingRounds, roundCandidates } = await import("../src/rugby24/backfill.js");
+  const rec = (event, videoId) => ({ status: "matched", schemaVersion: 1, event, streams: [{ kind: "okru", videoId, pageUrl: `https://rugby24.net/x-${videoId}-full-match-replay` }] });
+  const kv = createMockKv({
+    "archive:rugby-league": {
+      // known anchor: R27
+      "2700001": rec({ idEvent: "2700001", strEvent: "Penrith Panthers vs Wests Tigers", strHomeTeam: "Penrith Panthers", strAwayTeam: "Wests Tigers", strLeague: "Australian National Rugby League", idLeague: "4416", intRound: "27", dateEvent: "2026-09-06" }, "1"),
+      // linked, no round
+      "2600001": rec({ idEvent: "2600001", strEvent: "Penrith Panthers vs Canterbury Bulldogs", strHomeTeam: "Penrith Panthers", strAwayTeam: "Canterbury Bulldogs", strLeague: "Australian National Rugby League", idLeague: "4416", intRound: "", dateEvent: "2026-08-28" }, "2"),
+      // stand-in in the finals
+      "r24-dolphins-sydney-roosters-2026-09-25": rec({ idEvent: "r24-dolphins-sydney-roosters-2026-09-25", strEvent: "Dolphins vs Sydney Roosters", strHomeTeam: "Dolphins", strAwayTeam: "Sydney Roosters", strLeague: "NRL", intRound: "", dateEvent: "2026-09-25" }, "3"),
+    },
+    "archive:rugby-union": {},
+  });
+  const rounds = {
+    26: [{ idEvent: "2600001", strEvent: "Penrith Panthers vs Canterbury Bankstown Bulldogs", strHomeTeam: "Penrith Panthers", strAwayTeam: "Canterbury Bankstown Bulldogs", strLeague: "Australian National Rugby League", intRound: "26", dateEvent: "2026-08-28" }],
+    180: [{ idEvent: "2800001", strEvent: "Dolphins vs Sydney Roosters", strHomeTeam: "Dolphins", strAwayTeam: "Sydney Roosters", strLeague: "Australian National Rugby League", intRound: "180", dateEvent: "2026-09-25", strThumb: "https://x/t.jpg" }],
+  };
+  const calls = [];
+  const sportsDbClient = {
+    hasBudget: () => true,
+    async fetchEventsByRound(id, r, s) {
+      calls.push(`${id}/${r}/${s}`);
+      return rounds[r] || [];
+    },
+  };
+  const store = new KvBundleStore(kv);
+  const res = await fillMissingRounds({ store, sportsDbClient, days: 365, nowMs: NOW, maxLookups: 50 });
+  await store.flush();
+  assert.equal(res.filled, 2);
+  assert.equal(res.relinked, 1);
+  const league = kv.dump()["archive:rugby-league"];
+  assert.equal(league["2600001"].event.intRound, "26");
+  assert.equal(league["2600001"].event.strHomeTeam, "Penrith Panthers");
+  assert.ok(!league["r24-dolphins-sydney-roosters-2026-09-25"]);
+  assert.equal(league["2800001"].event.intRound, "180");
+  assert.deepEqual(league["2800001"].streams.map((s) => s.videoId), ["3"]);
+  assert.ok(calls.every((c) => c.startsWith("4416/") && c.endsWith("/2026")));
+  assert.ok(calls.length <= 10, calls.join(", "));
+  // Week-by-week estimate from the nearest known round; finals first once past the last known round
+  assert.deepEqual(roundCandidates("2026-08-28", [{ round: 27, dateEvent: "2026-09-06" }]).slice(0, 2), [26, 25]);
+  assert.equal(roundCandidates("2026-09-25", [{ round: 27, dateEvent: "2026-09-06" }])[0], 125);
+  // Nothing to look up without a budget
+  assert.equal((await fillMissingRounds({ store, sportsDbClient, maxLookups: 0 })).lookups, 0);
+});
