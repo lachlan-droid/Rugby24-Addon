@@ -201,7 +201,7 @@ function archiveKeyForSportsDbEvent(ev) {
  * discovered Rugby24 games against: the latest results of every configured rugby league, plus the
  * full rugby schedule of each new game's date. Only events that a stream is attached to get stored.
  */
-export async function buildSportsDbPool(sportsDbClient, dates = [], { maxDays = 31, log = () => {}, includeLeagueResults = true } = {}) {
+export async function buildSportsDbPool(sportsDbClient, dates = [], { maxDays = 31, log = () => {}, includeLeagueResults = true, leagueFilter = null } = {}) {
   const pool = { "rugby-union": {}, "rugby-league": {} };
   if (!sportsDbClient) return pool;
   const add = (archiveKey, ev) => {
@@ -209,6 +209,7 @@ export async function buildSportsDbPool(sportsDbClient, dates = [], { maxDays = 
   };
   for (const key of includeLeagueResults ? RUGBY24_ARCHIVE_KEYS : []) {
     for (const league of ARCHIVE_SPORTS[key]?.leagues || []) {
+      if (leagueFilter && !leagueFilter.test(league.name)) continue;
       if (!sportsDbClient.hasBudget(1)) return pool;
       log(`TheSportsDB: latest results for ${league.name}...`);
       for (const ev of await sportsDbClient.fetchPastLeagueEvents(league.id)) {
@@ -657,6 +658,7 @@ export async function fillMissingRounds({
   nowMs = Date.now(),
   nowIso = new Date(nowMs).toISOString(),
   maxLookups = 0,
+  only = null,
   log = () => {},
 } = {}) {
   const result = { filled: 0, relinked: 0, lookups: 0, missing: 0 };
@@ -671,6 +673,7 @@ export async function fillMissingRounds({
     for (const [id, rec] of Object.entries(bundle)) {
       const ev = rec?.event;
       if (!ev?.dateEvent) continue;
+      if (only && !only(ev, key)) continue;
       const league = leagueForGame(ev, key, index);
       if (!league) continue;
       const n = Number(ev.intRound);
@@ -770,6 +773,17 @@ export async function backfillFromRugby24({
   nowMs = Date.now(),
   log = () => {},
 } = {}) {
+  // Importing one competition: search only that competition (no recent-poster or all-league round passes)
+  const focusRe = competition ? new RegExp(competition, "i") : null;
+  if (focusRe) {
+    refreshDays = 0;
+    perLeagueRecent = 0;
+  }
+  const inFocus = (ev, key) =>
+    focusRe.test(`${ev.strLeague || ""} ${displayLeagueName(ev, key)}`) &&
+    (!from || ev.dateEvent >= from) &&
+    (!to || ev.dateEvent <= to);
+
   const sitemapXml = await fetchText(RUGBY24_SITEMAP_URL);
   const entries = parseSitemapXml(sitemapXml);
   const matches = selectRugby24Matches(entries, { days, fullOnly, nowMs, maxLastmodAgeDays, from, to, competition });
@@ -804,7 +818,7 @@ export async function backfillFromRugby24({
   const needingArtwork = findRecordsNeedingArtwork(bundles, refreshDays, nowMs, { perLeagueRecent });
   const poolDates = [...newMatches.map((m) => m.dateEvent), ...needingArtwork.map((r) => r.rec.event.dateEvent)];
   const pool = poolDates.length
-    ? await buildSportsDbPool(sportsDbClient, poolDates, { log, includeLeagueResults: poolLeagueResults, maxDays: poolLeagueResults ? 31 : 4 })
+    ? await buildSportsDbPool(sportsDbClient, poolDates, { log, includeLeagueResults: poolLeagueResults, maxDays: poolLeagueResults ? 31 : 4, leagueFilter: focusRe })
     : { "rugby-union": {}, "rugby-league": {} };
   stats.sportsDbPool = Object.keys(pool["rugby-union"]).length + Object.keys(pool["rugby-league"]).length;
 
@@ -905,7 +919,7 @@ export async function backfillFromRugby24({
   stats.sportsDbLookups += artwork.lookups;
 
   // Titles read "NRL R26: ..." / "NRL Preliminary Final: ...": fill in rounds TheSportsDB knows about.
-  const rounds = await fillMissingRounds({ store, sportsDbClient, days: roundDays, nowMs, nowIso, maxLookups: maxRoundLookups, log });
+  const rounds = await fillMissingRounds({ store, sportsDbClient, days: roundDays, nowMs, nowIso, maxLookups: maxRoundLookups, only: focusRe ? inFocus : null, log });
   stats.roundsFilled = rounds.filled;
   stats.roundsRelinked = rounds.relinked;
   stats.roundsMissing = rounds.missing;

@@ -718,3 +718,18 @@ test("an older season can be imported on purpose and kept past the 12-month clea
   assert.equal(isExpiredRecord(old, now), true);
   assert.equal(isExpiredRecord({ ...old, streams: [{ kind: "okru", videoId: "1", keep: true }] }, now), false);
 });
+
+test("importing one competition only searches that competition's TheSportsDB league", async () => {
+  const { buildSportsDbPool } = await import("../src/rugby24/backfill.js");
+  const asked = [];
+  const client = {
+    hasBudget: () => true,
+    fetchPastLeagueEvents: async (id) => { asked.push(id); return []; },
+    fetchEventsByDay: async () => [],
+  };
+  const logs = [];
+  await buildSportsDbPool(client, ["2026-02-07"], { log: (l) => logs.push(l), leagueFilter: /six nations/i });
+  assert.equal(asked.length, 1);
+  assert.ok(logs.some((l) => /Six Nations/.test(l)));
+  assert.ok(!logs.some((l) => /Top 14|NRL/.test(l)));
+});
