@@ -663,3 +663,42 @@ test("the Worker's own Rugby24 sync fills in a missing round from TheSportsDB", 
   assert.equal(stats.roundsFilled, 1);
   assert.equal(kv.dump()["archive:rugby-league"]["2600009"].event.intRound, "1");
 });
+
+test("rounds are looked up for every competition, not only the configured leagues", async () => {
+  const { fillMissingRounds } = await import("../src/rugby24/backfill.js");
+  const rec = (event, videoId) => ({ status: "matched", schemaVersion: 1, event, streams: [{ kind: "okru", videoId, pageUrl: `https://rugby24.net/x-${videoId}-full-match-replay` }] });
+  const npc = (idEvent, home, away, date, intRound) => ({ idEvent, strEvent: `${home} vs ${away}`, strHomeTeam: home, strAwayTeam: away, strLeague: "New Zealand National Provincial Championship", idLeague: "4620", strSeason: "2026", intRound, dateEvent: date });
+  const friendly = (idEvent, home, away, date) => ({ idEvent, strEvent: `${home} vs ${away}`, strHomeTeam: home, strAwayTeam: away, strLeague: "Rugby Union Friendlies", idLeague: "4999", strSeason: "2026", intRound: "", dateEvent: date });
+  const kv = createMockKv({
+    "archive:rugby-union": {
+      // NPC is not a configured league: its id comes from the linked games
+      "500": rec(npc("500", "Canterbury", "Auckland", "2026-09-20", "7"), "1"),
+      "501": rec(npc("501", "Wellington", "Waikato", "2026-09-26", ""), "2"),
+      // stand-in with no idLeague borrows NPC's
+      "r24-tasman-otago-2026-09-27": rec({ idEvent: "r24-tasman-otago-2026-09-27", strEvent: "Tasman vs Otago", strHomeTeam: "Tasman", strAwayTeam: "Otago", strLeague: "NPC", intRound: "", dateEvent: "2026-09-27" }, "3"),
+      // friendlies have no rounds on TheSportsDB: never looked up
+      "600": rec(friendly("600", "Fiji", "Samoa", "2026-11-01"), "4"),
+      "601": rec(friendly("601", "Tonga", "Samoa", "2026-11-08"), "5"),
+      "602": rec(friendly("602", "Fiji", "Tonga", "2026-11-15"), "6"),
+    },
+    "archive:rugby-league": {},
+  });
+  const calls = [];
+  const sportsDbClient = {
+    hasBudget: () => true,
+    async fetchEventsByRound(id, r, s) {
+      calls.push(`${id}/${r}/${s}`);
+      if (id === "4620" && r === 8) return [npc("501", "Wellington", "Waikato", "2026-09-26", "8"), npc("502", "Tasman", "Otago", "2026-09-27", "8")];
+      return [];
+    },
+  };
+  const store = new KvBundleStore(kv);
+  const res = await fillMissingRounds({ store, sportsDbClient, days: 365, nowMs: NOW, maxLookups: 50 });
+  await store.flush();
+  const union = kv.dump()["archive:rugby-union"];
+  assert.equal(res.filled, 2);
+  assert.equal(union["501"].event.intRound, "8");
+  assert.equal(union["502"].event.intRound, "8");
+  assert.ok(!union["r24-tasman-otago-2026-09-27"]);
+  assert.ok(calls.every((c) => c.startsWith("4620/") && c.endsWith("/2026")), calls.join(", "));
+});

@@ -552,16 +552,64 @@ export async function refreshRecentArtwork({
 // TheSportsDB knockout codes (NRL 2026: 125 finals week 1, 150 semis, 180 prelims, 200 grand final).
 const FINALS_ROUND_CODES = [125, 150, 160, 170, 180, 200];
 
-/** The configured TheSportsDB league (id + season type) a stored game belongs to, if any. */
-export function configuredLeagueFor(event = {}, archiveKey = "") {
-  const leagues = ARCHIVE_SPORTS[archiveKey]?.leagues || [];
-  const byId = event.idLeague ? leagues.find((l) => l.id === String(event.idLeague)) : null;
-  if (byId) return byId;
-  const name = displayLeagueName(event, archiveKey);
-  return leagues.find((l) => displayLeagueName({ strLeague: l.name }, archiveKey) === name) || null;
+/**
+ * Index of the TheSportsDB leagues present in a bundle: every linked game carries its idLeague and
+ * season, so any competition (NRLW, Origin, NPC, internationals...) can be looked up, not only the
+ * configured ones. Stand-ins (no idLeague) borrow the id most used by linked games of the same genre.
+ */
+export function buildLeagueIndex(bundle = {}, archiveKey = "") {
+  const byId = new Map();
+  const genreCounts = new Map();
+  for (const l of ARCHIVE_SPORTS[archiveKey]?.leagues || []) {
+    byId.set(l.id, { id: l.id, name: l.name, seasonType: l.seasonType, games: [] });
+  }
+  for (const rec of Object.values(bundle || {})) {
+    const ev = rec?.event;
+    const id = String(ev?.idLeague || "");
+    if (!id || !ev.dateEvent) continue;
+    if (!byId.has(id)) byId.set(id, { id, name: ev.strLeague || "", seasonType: "", games: [] });
+    byId.get(id).games.push({ dateEvent: ev.dateEvent, strSeason: ev.strSeason || "", intRound: ev.intRound || "" });
+    const genre = displayLeagueName(ev, archiveKey);
+    if (genre === "Other") continue;
+    const counts = genreCounts.get(genre) || new Map();
+    counts.set(id, (counts.get(id) || 0) + 1);
+    genreCounts.set(genre, counts);
+  }
+  for (const l of ARCHIVE_SPORTS[archiveKey]?.leagues || []) {
+    const genre = displayLeagueName({ strLeague: l.name }, archiveKey);
+    const counts = genreCounts.get(genre) || new Map();
+    counts.set(l.id, (counts.get(l.id) || 0) + 0.5);
+    genreCounts.set(genre, counts);
+  }
+  const byGenre = new Map();
+  for (const [genre, counts] of genreCounts) {
+    byGenre.set(genre, [...counts.entries()].sort((a, b) => b[1] - a[1])[0][0]);
+  }
+  return { byId, byGenre };
 }
 
+/** The TheSportsDB league a stored game belongs to, if one can be told. */
+export function leagueForGame(event = {}, archiveKey = "", index = buildLeagueIndex({}, archiveKey)) {
+  const genre = displayLeagueName(event, archiveKey);
+  const id = String(event.idLeague || "") || (genre !== "Other" ? index.byGenre.get(genre) : "") || "";
+  return id ? index.byId.get(id) || null : null;
+}
+
+/** False when several linked games of the league exist and none has a round on TheSportsDB. */
+export function leagueHasRounds(league) {
+  const games = league?.games || [];
+  if (games.length < 3) return true;
+  return games.some((g) => /^\d+$/.test(String(g.intRound)) && Number(g.intRound) > 0);
+}
+
+/** Season string for a game: the season of the nearest linked game of that league, else from the date. */
 export function seasonForDate(league, dateEvent = "") {
+  let best = null;
+  for (const g of league?.games || []) {
+    const gap = gapDays(g.dateEvent, dateEvent);
+    if (g.strSeason && gap <= 120 && (!best || gap < best.gap)) best = { season: g.strSeason, gap };
+  }
+  if (best) return best.season;
   const year = Number(String(dateEvent).slice(0, 4));
   const month = Number(String(dateEvent).slice(5, 7));
   if (!year) return "";
@@ -612,10 +660,11 @@ export async function fillMissingRounds({
     const bundle = await store.getArchiveBundle(key);
     const groups = new Map();
     const anchorsByLeague = new Map();
+    const index = buildLeagueIndex(bundle, key);
     for (const [id, rec] of Object.entries(bundle)) {
       const ev = rec?.event;
       if (!ev?.dateEvent) continue;
-      const league = configuredLeagueFor(ev, key);
+      const league = leagueForGame(ev, key, index);
       if (!league) continue;
       const n = Number(ev.intRound);
       if (Number.isInteger(n) && n >= 1 && n <= 60) {
@@ -624,6 +673,8 @@ export async function fillMissingRounds({
       }
       if (!(rec.streams || []).length || !isWithinDays(ev.dateEvent, days, nowMs)) continue;
       if (archiveRoundLabel(ev, rec.streams)) continue;
+      // TheSportsDB doesn't number this competition's games (friendlies, tours): nothing to look up
+      if (!leagueHasRounds(league)) continue;
       const season = seasonForDate(league, ev.dateEvent);
       const groupKey = `${league.id}|${season}`;
       if (!groups.has(groupKey)) groups.set(groupKey, { league, season, items: [] });
