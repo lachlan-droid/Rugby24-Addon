@@ -1,5 +1,5 @@
 import { normalizeKey } from "../sportsdb/aliases.js";
-import { isWithinLast12Months } from "../sportsdb/archive.js";
+import { isExpiredRecord } from "../sportsdb/archive.js";
 import { ARCHIVE_SPORTS, displayLeagueName } from "../sportsdb/leagues.js";
 import { sanitizeEventRecord, teamsAgree } from "../sportsdb/client.js";
 import { archiveBundleKey } from "../cache/store.js";
@@ -82,7 +82,9 @@ export function isWithinDays(dateEvent, days, nowMs = Date.now()) {
 }
 
 /** Filters parsed sitemap entries down to recent, real full-match replays (newest first). */
-export function selectRugby24Matches(sitemapEntries = [], { days = 365, fullOnly = true, nowMs = Date.now(), maxLastmodAgeDays = null } = {}) {
+export function selectRugby24Matches(sitemapEntries = [], { days = 365, fullOnly = true, nowMs = Date.now(), maxLastmodAgeDays = null, from = "", to = "", competition = "" } = {}) {
+  // A fixed date range (from/to) replaces the rolling window, so older seasons can be imported on purpose
+  const competitionRe = competition ? new RegExp(competition, "i") : null;
   const seen = new Set();
   const out = [];
   // Cheap pre-filter (used inside the Worker to stay within CPU limits): skip pages not modified recently
@@ -93,7 +95,12 @@ export function selectRugby24Matches(sitemapEntries = [], { days = 365, fullOnly
     if (parsed.isJunk) continue;
     if (!parsed.homeTeam || !parsed.awayTeam) continue;
     if (fullOnly && !parsed.isFullMatch) continue;
-    if (!isWithinDays(parsed.dateEvent, Math.min(days, 365), nowMs)) continue;
+    if (from || to) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(parsed.dateEvent)) continue;
+      if (from && parsed.dateEvent < from) continue;
+      if (to && parsed.dateEvent > to) continue;
+    } else if (!isWithinDays(parsed.dateEvent, Math.min(days, 365), nowMs)) continue;
+    if (competitionRe && !competitionRe.test(`${parsed.competition} ${parsed.league}`)) continue;
     if (seen.has(parsed.url)) continue;
     seen.add(parsed.url);
     out.push(parsed);
@@ -754,6 +761,10 @@ export async function backfillFromRugby24({
   poolLeagueResults = true,
   maxLastmodAgeDays = null,
   perLeagueRecent = 0,
+  from = "",
+  to = "",
+  competition = "",
+  keep = false,
   maxRoundLookups = 0,
   roundDays = refreshDays,
   nowMs = Date.now(),
@@ -761,7 +772,7 @@ export async function backfillFromRugby24({
 } = {}) {
   const sitemapXml = await fetchText(RUGBY24_SITEMAP_URL);
   const entries = parseSitemapXml(sitemapXml);
-  const matches = selectRugby24Matches(entries, { days, fullOnly, nowMs, maxLastmodAgeDays });
+  const matches = selectRugby24Matches(entries, { days, fullOnly, nowMs, maxLastmodAgeDays, from, to, competition });
 
   const bundles = {};
   const knownPages = new Set();
@@ -849,7 +860,9 @@ export async function backfillFromRugby24({
       stats.stubs += 1;
     }
 
-    const streams = mergeOkRuStream(prevStreams, buildOkRuStreamEntry(match, videoId));
+    // keep: imported on purpose (e.g. an older season), never pruned by the 12-month cleanup
+    const entry = { ...buildOkRuStreamEntry(match, videoId), ...(keep ? { keep: true } : {}) };
+    const streams = mergeOkRuStream(prevStreams, entry);
     await store.setArchiveEvent(match.archiveKey, "rugby", event, nowIso, streams);
     knownPages.add(match.url);
     stats.stored += 1;
@@ -917,7 +930,7 @@ export async function backfillFromRugby24({
     for (const [id, rec] of Object.entries(bundle)) {
       const name = `${rec?.event?.strEvent || ""} ${(rec?.streams || []).map((s) => s?.title || "").join(" ")}`;
       const junk = JUNK_EVENT_RE.test(name);
-      const expired = !isWithinLast12Months(rec?.event?.dateEvent, nowMs);
+      const expired = isExpiredRecord(rec, nowMs);
       if (junk || expired) {
         delete bundle[id];
         store.recordDelete(archiveBundleKey(key), id);
