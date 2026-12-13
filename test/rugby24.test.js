@@ -718,3 +718,16 @@ test("an older season can be imported on purpose and kept past the 12-month clea
   assert.equal(isExpiredRecord(old, now), true);
   assert.equal(isExpiredRecord({ ...old, streams: [{ kind: "okru", videoId: "1", keep: true }] }, now), false);
 });
+
+test("parseListingLinks picks match pages off the Rugby24 homepage and skips category/paging links", async () => {
+  const { parseListingLinks, rugby24ListingUrl } = await import("../src/rugby24/client.js");
+  const html = `<a href="/leinster-v-sale-sharks-full-match-replay-12-december-2026-european-champions-cup-rugby">x</a>
+    <a href="https://rugby24.net/leinster-v-sale-sharks-full-match-replay-12-december-2026-european-champions-cup-rugby">dup</a>
+    <a href="/champions-cup">cat</a><a href="/?page2">2</a><a href="https://other.site/a-v-b">ext</a>`;
+  assert.deepEqual(parseListingLinks(html), [{
+    url: "https://rugby24.net/leinster-v-sale-sharks-full-match-replay-12-december-2026-european-champions-cup-rugby",
+    lastmod: "",
+  }]);
+  assert.equal(rugby24ListingUrl(1), "https://rugby24.net/");
+  assert.equal(rugby24ListingUrl(3), "https://rugby24.net/?page3");
+});

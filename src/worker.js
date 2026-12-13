@@ -1155,6 +1155,9 @@ export async function runRugby24WorkerSync(env, deps = {}, { days = 3, refreshDa
       flushEvery: 0,
       poolLeagueResults: false,
       maxLastmodAgeDays: days + 21,
+      // New games show on the homepage straight away; the big sitemap lags and costs too much CPU here
+      source: "listing",
+      listingPages: days > 3 ? 4 : 2,
     });
     return { ok: true, ...stats };
   } catch (error) {

@@ -10,6 +10,8 @@ import {
   extractOkRuIds,
   parseRugby24Url,
   parseSitemapXml,
+  parseListingLinks,
+  rugby24ListingUrl,
 } from "./client.js";
 
 export const RUGBY24_ARCHIVE_KEYS = ["rugby-union", "rugby-league"];
@@ -768,10 +770,27 @@ export async function backfillFromRugby24({
   maxRoundLookups = 0,
   roundDays = refreshDays,
   nowMs = Date.now(),
+  // "sitemap" (full history), "listing" (homepage pages: newest uploads, small and quick) or "both".
+  // The sitemap can lag the site by a day or more, so new games are found from the listing.
+  source = "sitemap",
+  listingPages = 2,
   log = () => {},
 } = {}) {
-  const sitemapXml = await fetchText(RUGBY24_SITEMAP_URL);
-  const entries = parseSitemapXml(sitemapXml);
+  const entries = [];
+  let sitemapCount = 0;
+  let listingCount = 0;
+  if (source === "listing" || source === "both") {
+    for (let page = 1; page <= Math.max(listingPages, 1); page += 1) {
+      const links = parseListingLinks(await fetchText(rugby24ListingUrl(page)));
+      listingCount += links.length;
+      entries.push(...links);
+    }
+  }
+  if (source !== "listing") {
+    const sitemapEntries = parseSitemapXml(await fetchText(RUGBY24_SITEMAP_URL));
+    sitemapCount = sitemapEntries.length;
+    entries.push(...sitemapEntries);
+  }
   const matches = selectRugby24Matches(entries, { days, fullOnly, nowMs, maxLastmodAgeDays, from, to, competition });
 
   const bundles = {};
@@ -786,7 +805,8 @@ export async function backfillFromRugby24({
   }
 
   const stats = {
-    sitemapEntries: entries.length,
+    sitemapEntries: sitemapCount,
+    listingLinks: listingCount,
     candidates: matches.length,
     skippedKnown: 0,
     pagesFetched: 0,

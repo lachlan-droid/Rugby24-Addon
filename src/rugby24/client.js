@@ -121,6 +121,28 @@ export function parseSitemapXml(xml = "") {
   return out;
 }
 
+/** Homepage listing pages: newest uploads first. The sitemap lags behind them by a day or more. */
+export function rugby24ListingUrl(page = 1) {
+  return page <= 1 ? `${RUGBY24_ORIGIN}/` : `${RUGBY24_ORIGIN}/?page${page}`;
+}
+
+/** Match-page links on a Rugby24 listing page, as sitemap-style entries (no lastmod). */
+export function parseListingLinks(html = "") {
+  const out = [];
+  const seen = new Set();
+  for (const m of String(html).matchAll(/href="([^"#?]+)"/gi)) {
+    let href = decodeXmlEntities(m[1].trim());
+    if (href.startsWith("/")) href = `${RUGBY24_ORIGIN}${href}`;
+    if (!href.startsWith(`${RUGBY24_ORIGIN}/`)) continue;
+    // Match pages only: "home-v-away-..." slugs; category, team and paging links are skipped
+    if (!/-(?:v|vs)-/.test(href.slice(RUGBY24_ORIGIN.length))) continue;
+    if (seen.has(href)) continue;
+    seen.add(href);
+    out.push({ url: href, lastmod: "" });
+  }
+  return out;
+}
+
 function slugFromUrl(url = "") {
   let path = "";
   try {

@@ -680,10 +680,10 @@ test("Worker-side Rugby24 sync (cron + /sync-rugby24) stores new games and repor
   const yesterday = new Date(now.getTime() - 86400000);
   const months = ["january","february","march","april","may","june","july","august","september","october","november","december"];
   const slugDate = `${yesterday.getUTCDate()}-${months[yesterday.getUTCMonth()]}-${yesterday.getUTCFullYear()}`;
-  const sitemap = `<urlset>
-    <url><loc>https://rugby24.net/publ/top14/toulon-v-pau-full-match-replay-top-14-${slugDate}/1-1-0-9001</loc><lastmod>${iso(now)}</lastmod></url>
-    <url><loc>https://rugby24.net/publ/old/a-v-b-full-match-replay-top-14-1-january-2020/1-1-0-1</loc><lastmod>2020-01-02</lastmod></url>
-  </urlset>`;
+  // Homepage listing: newest uploads plus sidebar links to old games and category pages
+  const listing = `<a href="/toulon-v-pau-top-14-rugby-full-match-replay-${slugDate}">Toulon v Pau</a>
+    <a href="https://rugby24.net/a-v-b-full-match-replay-top-14-1-january-2020">old</a>
+    <a href="/champions-cup">Champions Cup</a> <a href="/?page2">2</a>`;
   let blocked = false;
   const fetched = [];
   const deps = {
@@ -694,7 +694,9 @@ test("Worker-side Rugby24 sync (cron + /sync-rugby24) stores new games and repor
       fetched.push(href);
       if (href.includes("rugby24.net")) {
         if (blocked) return new Response("blocked", { status: 403 });
-        if (href.endsWith("sitemap-publ.xml")) return new Response(sitemap, { status: 200 });
+        if (href.endsWith("sitemap-publ.xml")) throw new Error("the Worker reads the homepage, not the sitemap");
+        if (href === "https://rugby24.net/") return new Response(listing, { status: 200 });
+        if (href === "https://rugby24.net/?page2") return new Response("<p>nothing new</p>", { status: 200 });
         return new Response(`<iframe src="//ok.ru/videoembed/17000000000001"></iframe>`, { status: 200 });
       }
       if (href.includes("thesportsdb.com")) {
@@ -715,7 +717,8 @@ test("Worker-side Rugby24 sync (cron + /sync-rugby24) stores new games and repor
   const union = kv.dump()["archive:rugby-union"];
   assert.equal(union["2800001"].event.strThumb, "https://r2.thesportsdb.com/toulon-pau.jpg");
   assert.equal(union["2800001"].streams[0].videoId, "17000000000001");
-  assert.ok(!fetched.some((u) => u.includes("a-v-b")), "old pages are pre-filtered by lastmod");
+  assert.ok(!fetched.some((u) => u.includes("a-v-b")), "old games linked from the homepage are skipped by their date");
+  assert.equal(stats.listingLinks, 2);
 
   // Second run: nothing new, page skipped
   const again = await (await handleFetch(new Request("https://addon.workers.dev/owner/sync-rugby24"), env, {}, deps)).json();

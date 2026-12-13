@@ -148,6 +148,9 @@ const stats = await backfillFromRugby24({
   to: getArgValue("--to", ""),
   competition: getArgValue("--competition", ""),
   keep: process.argv.includes("--keep"),
+  // Homepage pages catch new uploads the sitemap hasn't listed yet
+  source: getArgValue("--source", "both"),
+  listingPages: Math.max(Number(getArgValue("--listing-pages", "3")) || 1, 1),
   log: (line) => console.log(line),
 });
 
